@@ -311,13 +311,21 @@ export function savedPage({ saved: { leagues: saved, broken, lost: inCopy, noCop
     }))];
 }
 
-/** The bottom line: which hour the prices are from. A mark says there's something newer than the planner, and hovering it says what. */
-export function footer({ at, old, league, rate, wait, amber, isNew, copy }, send) {
+const clockOf = (at) => at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+/** Which planner this is, and whether it's the newest. */
+function plannerShown({ n, at, line, error, isAlone, isNew }) {
+  if (n === undefined) return undefined;
+  const state = line ? ': update available' : error ? ": can't check for updates" : at && !isAlone ? ': up to date' : '';
+  const looked = !at ? 'Looking for a newer one…' : isAlone ? "This one doesn't look for newer ones. Get them where you got it." : `${line ?? error ?? 'There is no newer one.'}\nLooked at ${clockOf(new Date(at))}, and looks again every 10 minutes.`;
+  return el('span', { class: line ? 'amber' : undefined, tabindex: line || error ? 0 : undefined, side: 'up wide', tip: `${isNew ? 'The planner got this version by itself as it opened.\n' : ''}${looked}` }, `${isNew ? 'Updated to version' : 'Version'} ${n}${state}`);
+}
+/** The bottom line: which hour the prices are from, and which planner this is. A mark says there's something newer than what it knows, and hovering it says what. */
+export function footer({ at, old, league, rate, wait, amber, planner = {}, copy }, send) {
   const day = new Date(at);
-  const time = day.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const time = clockOf(day);
   const when = day.toDateString() === new Date().toDateString() ? time : `${day.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${time}`;
   return [at ? el('span', { class: old ? 'amber' : undefined, side: 'up', tip: `${old ? `${old} hours old.\n` : ''}1 div = ${rate} chaos.\n${league}.\nFetched again every hour.` }, `Prices fetched from: ${when}`) : wait && el('span', { tip: "GGG's exchange prices, for this hour." }, 'Fetching prices…'),
     amber.length > 0 && (at ? el('span', { class: 'mark', tabindex: 0, side: 'up wide', tip: amber.join('\n\n') }, warning()) : el('span', { class: 'amber' }, amber.join(' '))),
-    isNew && el('span', { side: 'up', tip: 'The planner got its newest version by itself as it opened.' }, 'Updated'),
+    plannerShown(planner),
     copy && el('button', { type: 'button', class: 'report', side: 'up wide', tip: `Writes down what you did and what the planner made of it, in a file in its folder.\nNothing is sent by itself. You send it to whoever sent you the planner.\n\nThis copy is from ${copy}. Free software under the AGPL-3.0, with no warranty: see the licences folder.`, on: { click: () => send('report') } }, 'Report a problem')];
 }

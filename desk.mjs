@@ -44,7 +44,7 @@ export class Desk {
   #whole = new Whole({ move: () => this.#state.move, put: (part) => this.#in('move', part), turnTo: (at, how) => this.#turnTo(at, how) });
   #state = { view: 'craft', craft: { choices: {}, locks: [], any: [], settings: { how: 'exact', speed: 'normal', dead: 'ok' }, prices: {} }, resume: { choices: {} }, deleted: [] };
 
-  constructor({ time = CHEAPEST, feeds = liveFeeds(), costing = cost, changed = () => {}, going = () => {}, log = console.error, market, isNew } = {}) { Object.assign(this, { feeds, costing, changed, log, isNew }); this.#far = new Followed((place, percent) => going(place === 'solved' ? 'versions' : place, percent)); this.#shelf = new Shelf(log); this.#trends = new Trends({ data: this.#data, items: engineFile('base_items.json').items, log, changed: () => this.changed(), ...market }); this.#state = { ...this.#state, craft: { ...this.#state.craft, settings: { ...this.#state.craft.settings, time } } }; stamp(); }
+  constructor({ time = CHEAPEST, feeds = liveFeeds(), costing = cost, changed = () => {}, going = () => {}, log = console.error, market, planner = () => ({}) } = {}) { Object.assign(this, { feeds, costing, changed, log, planner }); this.#far = new Followed((place, percent) => going(place === 'solved' ? 'versions' : place, percent)); this.#shelf = new Shelf(log); this.#trends = new Trends({ data: this.#data, items: engineFile('base_items.json').items, log, changed: () => this.changed(), ...market }); this.#state = { ...this.#state, craft: { ...this.#state.craft, settings: { ...this.#state.craft.settings, time } } }; stamp(); }
 
   /** Changes what's on the desk, and lets go of the plans nothing on it needs any more. */
   #set(part) {
@@ -875,5 +875,5 @@ export class Desk {
 
   /** Everything the pages draw. */
   shown() { return this.#drawn(this.#state); }
-  #drawn(state) { const crafts = savedCrafts(); return shownOf(state, { data: this.#data, crafts, kept: this.#keptCraft(crafts), alike: isPlan(this.#state.solved) ? likest(crafts.filter((s) => !s.unwanted), this.#about(this.#state.solved)) : undefined, trends: this.#trends, vaal: this.#vaal, look: this.#whole.look, isNew: this.isNew, farOf: (solved) => this.#far.of(solved) }); }
+  #drawn(state) { const crafts = savedCrafts(); return shownOf(state, { data: this.#data, crafts, kept: this.#keptCraft(crafts), alike: isPlan(this.#state.solved) ? likest(crafts.filter((s) => !s.unwanted), this.#about(this.#state.solved)) : undefined, trends: this.#trends, vaal: this.#vaal, look: this.#whole.look, planner: this.planner(), farOf: (solved) => this.#far.of(solved) }); }
 }

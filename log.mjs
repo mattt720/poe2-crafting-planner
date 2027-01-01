@@ -47,7 +47,7 @@ const cardOf = (c) => c && (c.finished ? 'finished' : [c.lead, c.name, c.plus, c
 /** What a page says, in short: enough to see what he saw, and which of its parts is wrong. */
 function gistOf({ view, foot, craft, versions: v, move: m, resume: r, market, vaal }) {
   return {
-    page: view, prices: foot?.at && new Date(foot.at).toISOString(), marks: foot?.amber,
+    page: view, prices: foot?.at && new Date(foot.at).toISOString(), marks: foot?.amber, newer: foot?.planner?.line ?? foot?.planner?.error,
     craft: craft && { item: craft.item?.name, error: craft.error, needs: craft.needs, asks: craft.asks?.length },
     plan: v && { working: Boolean(v.since), error: v.error, avg: money(v.avg), most: money(v.most), bound: v.bound, marks: v.marks, unpriced: v.unpriced, old: v.past?.day, times: v.times?.filter((t) => t.avg).map((t) => [t.name, money(t.avg), t.takes, t.bases, t.on && 'picked'].filter(Boolean).join(', ')) },
     move: m && { working: Boolean(m.since), number: m.number, card: cardOf(m.card), spent: money(m.spent), finished: m.finished, waiting: m.waiting, outdated: m.outdated, error: m.error, asks: m.asks?.length },

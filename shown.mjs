@@ -15,14 +15,14 @@ import { amountOf, saleShown } from './typed.mjs';
 import { isSingle, stagesShown } from './whole.mjs';
 import { ageOf, cardView, finishedRows, heldRows, dayOf, missingFrom, moneyIn, namesOf, outlineOf, pastedRows, pricesView, routesView, savedView, stepsView, targetsOf, timesView, unpricedIn, versionView, wantsOf, worthShown } from './views.mjs';
 
-/** `state` is the desk's, `data` the game's, `crafts` are the ones he keeps, `kept` is the one of those that has the plan on Versions, `alike` one of the same item from before, at any time setting, `trends` what Market trends knows, `vaal` the Vaal Orb page, `look` which of the two pages of a move he uses, `isNew` whether this planner got itself a newer version just now, and `farOf` how far along a solve is, in percent. */
-export function shownOf(state, { data, crafts, kept, alike, trends, vaal, look, isNew, farOf }) {
+/** `state` is the desk's, `data` the game's, `crafts` are the ones he keeps, `kept` is the one of those that has the plan on Versions, `alike` one of the same item from before, at any time setting, `trends` what Market trends knows, `vaal` the Vaal Orb page, `look` which of the two pages of a move he uses, `planner` which planner this is and whether there's a newer one, and `farOf` how far along a solve is, in percent. */
+export function shownOf(state, { data, crafts, kept, alike, trends, vaal, look, planner, farOf }) {
   const { view, craft, solved, move, resume } = state;
   const facts = { versions: solved?.facts, move: move?.job.facts, materials: move?.list?.facts, continue: resume.solved?.facts }[view];
   const { target } = { continue: resume.solved?.job, move: move?.job.job, materials: move?.list?.job }[view] ?? solved?.job ?? {};
   const more = { data, crafts, kept, alike, farOf, look };
   return {
-    view, outline: outlineOf(target?.base ?? craft.item?.baseId ?? ''), foot: { ...footShown(state, facts), isNew, copy: COPY?.made }, acts: actsShown(state, more), craft: craftShown(craft, state.market, data), versions: solved && versionsShown(state, more), move: move && moveShown(move, state, more),
+    view, outline: outlineOf(target?.base ?? craft.item?.baseId ?? ''), foot: { ...footShown(state, facts), planner, copy: COPY?.made }, acts: actsShown(state, more), craft: craftShown(craft, state.market, data), versions: solved && versionsShown(state, more), move: move && moveShown(move, state, more),
     materials: view === 'materials' ? { ...versionView(facts, data, target.name), whole: move.whole, outdated: isOutdated(move.list) } : undefined, resume: resumeShown(resume, more), saved: view === 'saved' ? savedShown(state, more) : undefined,
     market: view === 'market' ? trends.shown(crafts, state) : undefined, vaal: view === 'vaal' ? vaal.shown(state.market) : undefined,
   };
@@ -43,7 +43,7 @@ function savedShown({ deleted, market, opening }, { crafts, data }) {
 /** Whether those prices are from too long ago to go by, or from another league. */
 const isOld = ({ market: { at, league } }, now) => Date.now() - at > FRESH || Boolean(now && now.league !== league);
 
-/** The bottom line: which hour the prices on screen are from, and in amber whatever is newer than the planner. */
+/** The bottom line: which hour the prices on screen are from, and in amber whatever is newer than what the planner knows. */
 function footShown({ market, news, noPrices }, facts) {
   const on = facts?.market ?? market;
   if (!on) return { wait: !noPrices, amber: noPrices ? [noPrices] : [] };

@@ -11,7 +11,7 @@ import { constants, setPriority } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { setTimeout as after } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { COPY, forHim, update } from './update.mjs';
+import { COPY, forHim, update, versionOf } from './update.mjs';
 
 const HERE = '127.0.0.1';
 const PORT = 47_811; // the first one tried, so that Edge remembers it may read what he copied
@@ -133,19 +133,21 @@ export const listen = (server, port = PORT) => new Promise((resolve, reject) => 
 
 // ---- The program behind the windows
 async function serve(isNew) {
-  const [{ Desk }, { catchUp }, log, { copied }] = await Promise.all([import('./desk.mjs'), import('./saves.mjs'), import('./log.mjs'), import('./clip.mjs')]); // only here, so that the program that gets a newer planner has loaded none of it
+  const version = versionOf(); // before anything else is read, or the folder could have moved on in between
+  const [{ Desk }, { watchPlanner }, { catchUp }, log, { copied }] = await Promise.all([import('./desk.mjs'), import('./feeds.mjs'), import('./saves.mjs'), import('./log.mjs'), import('./clip.mjs')]); // only here, so that the program that gets a newer planner has loaded none of it
   log.write(`Started. ${log.about()}`);
   catchUp();
   let timer;
   const stopIn = (ms) => { clearTimeout(timer); timer = ms && setTimeout(async () => { windows.stop(); await Promise.race([desk.close(), after(SAVES_WITHIN)]); process.exit(); }, ms); };
-  const desk = new Desk({ time: 'quicker', log: noted, isNew, changed: () => windows.changed(), going: (...far) => windows.going(...far) });
+  const planner = watchPlanner({ isNew, version, log: noted, changed: () => windows.changed() });
+  const desk = new Desk({ time: 'quicker', log: noted, planner: planner.shown, changed: () => windows.changed(), going: (...far) => windows.going(...far) });
   const windows = windowsOf(desk, { open: (path) => inBrowser(`http://${HERE}:${port}${path}`), emptied: (yes) => stopIn(yes ? EMPTY : 0), did: (...what) => log.write(log.didLine(...what)), watch: log.watcher(), report: () => report(), copied: () => copied() });
   const port = await listen(windows.server);
   mkdirSync(cached('.'), { recursive: true });
   writeFileSync(RUNNING, JSON.stringify({ port, key: windows.key, program: process.pid }));
   setPriority(constants.priority.PRIORITY_BELOW_NORMAL); // the game comes first
   stopIn(OPENING);
-  await desk.open();
+  await Promise.all([desk.open(), planner.look()]);
   if (COPY) await update(undefined, undefined, noted, SLOWLY); // for the next time he opens it
 }
 

@@ -29,7 +29,7 @@ const QUIET = ['-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=5']; // gi
 const HIDDEN = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }; // never a sign-in window in the middle of a craft
 
 const gitIn = (folder) => async (timeout, ...args) => (await promisify(execFile)('git', ['-C', folder, ...QUIET, ...args], { env: HIDDEN, timeout, windowsHide: true })).stdout;
-const isIn = (git, commit) => git(LOCAL, 'merge-base', '--is-ancestor', commit, 'HEAD').then(() => true, () => false);
+const isIn = (git, commit, at = 'HEAD') => git(LOCAL, 'merge-base', '--is-ancestor', commit, at).then(() => true, () => false);
 /** The newest planner there is, if GitHub says so. */
 const newest = async (git) => /^[0-9a-f]{40}/.exec(await git(ASKING, 'ls-remote', 'origin', 'refs/heads/main').catch(() => ''))?.[0];
 
@@ -40,14 +40,28 @@ async function heldBack(git) {
   return (await git(LOCAL, 'rev-list', '-n', '1', 'origin/main..HEAD')) ? "its folder has work that isn't on GitHub" : undefined;
 }
 
-/** Whether GitHub has a newer planner than this folder, as after a patch was worked in somewhere else: `line` if so, and why it can't get that by itself (`held`). `error` if there's no telling. */
-export async function newerPlanner(folder = import.meta.dirname, copy = COPY) {
+/** Which planner this folder has: its number `n`, which is how many commits it has, as in pack.mjs, and the `commit` it's at. A copy knows its own. There's no `n` in a folder that doesn't have all of its history, and only an `error` where git can't say. */
+export async function versionOf(folder = import.meta.dirname, copy = COPY) {
+  if (copy) return { n: copy.n };
+  const git = gitIn(folder);
+  try {
+    const [commit, isShallow] = (await git(LOCAL, 'rev-parse', 'HEAD', '--is-shallow-repository')).trim().split(/\s+/);
+    return { commit, n: isShallow === 'true' ? undefined : await git(LOCAL, 'rev-list', '--count', commit).then(Number, () => undefined) };
+  } catch { return { error: "I can't tell which version this is, so not whether there's a newer one either." }; }
+}
+
+/**
+ * Whether GitHub has a newer planner than this folder, as after a patch was worked in somewhere else: `line` if so, and why it can't get that by itself (`held`).
+ * `error` if there's no telling, and `isAlone` for a copy that never asks. `at` is the commit a program that's been open for a while began at, because its folder can have moved on since.
+ */
+export async function newerPlanner(folder = import.meta.dirname, copy = COPY, at = undefined) {
   if (copy) return newerCopy(copy);
   const git = gitIn(folder);
   const theirs = await newest(git);
   if (!theirs) return { error: "I couldn't ask GitHub whether there's a newer planner than this folder." };
-  if (await isIn(git, theirs)) return {};
-  return { line: 'GitHub has a newer planner than this folder. Get it first: git pull origin main', held: await heldBack(git).catch(() => "I can't tell what state its folder is in") };
+  if (await isIn(git, theirs, at)) return {};
+  const isHere = at && await isIn(git, theirs);
+  return { line: 'GitHub has a newer planner than this folder. Get it first: git pull origin main', held: isHere ? undefined : await heldBack(git).catch(() => "I can't tell what state its folder is in") };
 }
 
 /**
@@ -75,7 +89,7 @@ export async function update(folder = import.meta.dirname, copy = COPY, say = ()
     if (!await isFree(git, folder, theirs)) return false;
     await git(LOCAL * 5, 'merge', '--ff-only', '--no-overwrite-ignore', '--quiet', theirs);
     return true;
-  } catch { return false; } // the mark at the bottom of the window says there's a newer one, and why it isn't here
+  } catch { return false; } // the line at the bottom of the window says there's a newer one, and why it isn't here
 }
 
 // ---- A copy's, as a plain download. The newer one goes in a folder of its own beside this one, and pack/start.mjs starts the newest there is
@@ -102,7 +116,7 @@ function needsNode({ node = '0' }) {
   return hasMajor < major || (hasMajor === major && hasMinor < minor);
 }
 async function newerCopy(copy) {
-  if (!copy.from || !versionsNow()) return {};
+  if (!copy.from || !versionsNow()) return { isAlone: true };
   try {
     const theirs = await newestCopy(copy);
     if (!theirs) return {};
