@@ -9,7 +9,7 @@ import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib';
 const HERE = import.meta.dirname;
 const NOT_DATA = /^(LICENSE|source\.tar\.gz)$/;
 // What a plan and its facts come from, beside engine/. A change to any of these makes the ones he has old.
-export const MADE_BY = ['rules.txt', 'mechanics.txt', 'fluxes.json', 'craft.mjs', 'facts.mjs', 'fluxes.mjs', 'moves.mjs', 'packed.mjs', 'plays.mjs', 'read.mjs', 'routes.mjs', 'rows.mjs', 'rules.mjs', 'solve.mjs'];
+export const MADE_BY = ['rules.txt', 'mechanics.txt', 'fluxes.json', 'craft.mjs', 'facts.mjs', 'fluxes.mjs', 'moves.mjs', 'pace.mjs', 'packed.mjs', 'plays.mjs', 'read.mjs', 'routes.mjs', 'rows.mjs', 'rules.mjs', 'solve.mjs'];
 let known;
 /** What tells this planner's plans from another version's: its engine, its data, its rules, and the code that makes a plan. */
 export function stamp() {
@@ -25,6 +25,7 @@ export const unsqueeze = (buffer) => deserialize(brotliDecompressSync(buffer));
 const OWN = 'held '; // what the states of a plan from an item he held begin with (solve.mjs)
 const lookUp = ({ positions, obstacles, locate, actions }) => ({ positions, obstacles, locate, actions });
 
+const IN_TIME = ['weight', 'seconds', 'secondsToGo']; // what pace.mjs puts on each state, as far as a page or a choice between moves needs it. A plan from before it has none
 /**
  * A plan that's open to walk through (`openPlan` in solve.mjs), as `map` has it now. Of the engine's table only what it takes to look an item up is kept: an
  * item the plan never meets has to be solved then, where the whole table could still place it. The numbers are cut to 7 digits.
@@ -35,8 +36,8 @@ export function packPlan({ job, plan: { white, standIns, clearing, plan, own }, 
   const outs = nodes.map((n) => map.out.get(n.key));
   return squeeze({
     job, white, standIns, clearing, at,
-    nodes: nodes.map(({ visitRate, depth, isStart, expectedCost, actionCost, ...n }) => n),
-    left: Float32Array.from(nodes, (n) => n.expectedCost ?? NaN), cost: Float32Array.from(nodes, (n) => n.actionCost ?? NaN),
+    nodes: nodes.map(({ visitRate, depth, isStart, expectedCost, actionCost, weight, seconds, secondsToGo, clicksToGo, basesToGo, ...n }) => n),
+    left: Float32Array.from(nodes, (n) => n.expectedCost ?? NaN), cost: Float32Array.from(nodes, (n) => n.actionCost ?? NaN), time: IN_TIME.map((key) => Float32Array.from(nodes, (n) => n[key] ?? NaN)),
     ways: Uint32Array.from(outs, (out) => out.length), to: Uint32Array.from(outs.flatMap((out) => out.map(([n]) => place.get(n.key)))), odds: Float32Array.from(outs.flatMap((out) => out.map(([, p]) => p))),
     table: lookUp(plan.routes), own: own && { table: lookUp(own.plan.routes), locked: own.locked },
   });
@@ -44,8 +45,9 @@ export function packPlan({ job, plan: { white, standIns, clearing, plan, own }, 
 
 /** The same plan again: `{ job, plan }`, for `openPlan`. */
 export function unpackPlan(buffer) {
-  const { job, white, standIns, clearing, at, nodes, left, cost, ways, to, odds, table, own } = unsqueeze(buffer);
-  const all = nodes.map((n, i) => ({ ...n, ...(!Number.isNaN(left[i]) && { expectedCost: left[i] }), ...(!Number.isNaN(cost[i]) && { actionCost: cost[i] }) }));
+  const { job, white, standIns, clearing, at, nodes, left, cost, time = [], ways, to, odds, table, own } = unsqueeze(buffer);
+  const timeOf = (i) => Object.fromEntries(time.flatMap((of, k) => (Number.isNaN(of[i]) ? [] : [[IN_TIME[k], of[i]]])));
+  const all = nodes.map((n, i) => ({ ...n, ...(!Number.isNaN(left[i]) && { expectedCost: left[i] }), ...(!Number.isNaN(cost[i]) && { actionCost: cost[i] }), ...timeOf(i) }));
   let next = 0;
   const edges = nodes.flatMap((n, i) => Array.from({ length: ways[i] }, () => { const e = { from: n.key, to: nodes[to[next]].key, prob: odds[next] }; next += 1; return e; }));
   /** The engine's table over those of its plan's states: their keys, and what's left to pay from each. */

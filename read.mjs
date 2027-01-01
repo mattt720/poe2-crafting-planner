@@ -3,6 +3,7 @@
 import * as E from './engine/engine.mjs';
 import { rollsAs } from './fluxes.mjs';
 import { fromPob, isPob } from './pob.mjs';
+import { TIMES } from './pace.mjs';
 import { APART } from './rules.mjs';
 import { isJewel, isLordsMark, modLabel, placesOf, vialsFor } from './solve.mjs';
 
@@ -12,7 +13,7 @@ const CONTEMPT = 'Potent Liquid Contempt';
 const title = (word) => word[0].toUpperCase() + word.slice(1);
 const CLOSED_MARK = "If that's a closed Forgemark, I can't work from an item with one on yet, because nobody has shown me how one reads. Send the whole paste to Claude.";
 const NOT_BASIC = "I can't price a Time-Lost or Timeless jewel. I only do the four basic ones: Ruby, Emerald, Sapphire and Diamond.";
-const FIELDS = ['name', 'base', 'level', 'want', 'others', 'runes', 'avoid', 'fracturedJunk', ...Object.values(APART).map((a) => a.field), 'then', 'myPrices'];
+const FIELDS = ['name', 'base', 'level', 'want', 'others', 'runes', 'avoid', 'time', 'fracturedJunk', ...Object.values(APART).map((a) => a.field), 'then', 'myPrices'];
 
 /** Whether a modifier's header has no line of its own: the game's data gives a closed Forgemark no text, so it could read like that. */
 const emptyHeader = (text) => { const lines = text.trimEnd().split(/\r?\n/).map((l) => l.trim()); return lines.some((l, i) => /^\{ .*Modifier\b.*\}$/.test(l) && /^($|\{|-{4,})/.test(lines[i + 1] ?? '')); };
@@ -115,27 +116,6 @@ export function readWhite(pasted, data, choices = {}) {
   const level = item.level ?? choices.level;
   if (!level) throw Object.assign(new Error('It has no item level.'), { unclear: [], noLevel: true });
   return { baseId: item.baseId, baseName: item.baseName, level, rarity: 'normal', limits: item.limits, rows: [] };
-}
-
-const TOP = 100; // the highest item level there is
-const GNAWED = 64; // the highest item level a Gnawed bone works on, and a lord's modifiers need one more
-/** Whether the same modifiers and tiers can land at both these item levels, so that a plan for one is as good for the other. */
-export function rollsAlike(baseId, one, other, data) {
-  const [low, high] = [one, other].sort((a, b) => a - b);
-  if (low === high) return true;
-  const idsIn = (pools) => (Array.isArray(pools) ? pools : Object.values(pools ?? {}).flatMap(idsIn));
-  const base = data.bases.get(baseId);
-  if (low <= GNAWED && high > GNAWED && !isJewel(base)) return false; // neither does anything for a jewel
-  return !idsIn(base.pools).some((id) => data.mods.get(id)?.tiers.some((t) => t.ilvl > low && t.ilvl <= high));
-}
-
-/** The item levels where all the same can land as at `level`: the lowest and the highest, with no highest where nothing more comes above it. */
-export function levelsLike(baseId, level, data) {
-  const isAlike = (other) => rollsAlike(baseId, level, other, data);
-  let [low, high] = [level, level];
-  while (low > 1 && isAlike(low - 1)) low -= 1;
-  while (high < TOP && isAlike(high + 1)) high += 1;
-  return { low, high: high < TOP ? high : undefined };
 }
 
 /** An item he's partway through, as the engine takes it. */
@@ -353,6 +333,7 @@ export function readCraft(craft, data, names, off = [], held = []) {
   if (!Number.isInteger(craft.level) || craft.level < 1 || craft.level > 100) throw new Error(`"level" is the item level, 1 to 100. I got ${craft.level}.`);
   if (![undefined, 'anything', 'nothing'].includes(craft.others)) throw new Error('"others" is "anything" (what else is on the item doesn\'t matter) or "nothing".');
   if (![undefined, 'no'].includes(craft.fracturedJunk)) throw new Error('"fracturedJunk" is "no", for a finished item with no fractured modifier you didn\'t want. If you don\'t mind one, take it out.');
+  if (![undefined, ...TIMES].includes(craft.time)) throw new Error(`"time" is ${TIMES.map((t) => `"${t}"`).join(', ')}. I got ${JSON.stringify(craft.time)}.`);
   for (const { field, without } of Object.values(APART)) if (![undefined, 'no'].includes(craft[field])) throw new Error(`"${field}" is "no", for no ${without}. If you don't mind that, take it out.`);
   const { targets, ends, last } = targetsOf(craft, data, names, held);
   if (!targets.length) throw new Error('"want" is empty: name at least one modifier.');

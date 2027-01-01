@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { CHEAPEST } from './pace.mjs';
 import { COPY } from './update.mjs';
 import { squeeze, unsqueeze } from './packed.mjs';
 import { saleOver } from './typed.mjs';
@@ -131,8 +132,12 @@ export function bringBack() {
   }
 }
 
-/** Whether these are the same craft: the same item in the same league, with the same affixes crossed off, however long he let it think. */
-export const isSame = (a, b) => [a, b].map(({ target, league, any, given }) => JSON.stringify([target, league, any?.length ? [any, given] : []])).every((one, _, [first]) => one === first);
+/** Whether these are for the same item: in the same league, with the same affixes crossed off, however long he let it think. */
+export const isSameItem = (...both) => both.map(({ target, league, any, given }) => JSON.stringify([target, league, any?.length ? [any, given] : []])).every((one, _, [first]) => one === first);
+/** Whether they're the same craft: that, and at the same time setting. */
+export const isSame = (a, b) => isSameItem(a, b) && (a.settings.time ?? CHEAPEST) === (b.settings.time ?? CHEAPEST);
+/** The one of these `crafts` that's the same as this. With none of those it's one at another time setting, for what has nothing to do with time, like what it sells for. */
+export const likest = (crafts, about) => crafts.find((s) => isSame(s, about)) ?? crafts.find((s) => isSameItem(s, about));
 /** Writes down this craft, over `old` where it's one he has already. */
 export const saveOver = (old, craft, now) => save({ id: randomUUID(), made: [], saved: false, ...old, ...craft }, now);
 

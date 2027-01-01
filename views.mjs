@@ -1,7 +1,8 @@
 // What each window shows, as data: facts.mjs and moves.mjs put in the few words the approved screens have. The pages in web/ only draw it.
 // Nothing is worked out here but what's written on the item, and no odds.
-import { digits, percent, unprovenLine, warned } from './answer.mjs';
+import { digits, howLong, percent, TIME_NAMES, TIMED, unprovenLine, UNTIMED, warned } from './answer.mjs';
 import { short } from './facts.mjs';
+import { CHEAPEST, nextTo, TIMES } from './pace.mjs';
 import { namedIn } from './plays.mjs';
 import { priceAt } from './prices.mjs';
 import { wantedIn } from './read.mjs';
@@ -141,14 +142,17 @@ export function stepsView({ choices, made, keys, pick, chosen, over, final, whol
   const { inDiv } = moneyIn(made[key].facts);
   const isWhole = (k) => made[k].version.every((level, i) => level === choices[i].tiers.length - 1);
   const isDear = (k) => budget !== undefined && made[k].most > budget;
-  const overBy = (k) => { const { n, unit } = inDiv(made[k].most * made[k].facts.div); return `80% of crafts finish under ${n} ${unit}. Your budget is ${amountOf(asked).n} ${amountOf(asked).unit}.`; };
+  const overOf = ({ n, unit }) => `80% of crafts finish under ${n} ${unit}. Your budget is ${amountOf(asked).n} ${amountOf(asked).unit}.`;
+  const overBy = (k) => overOf(inDiv(made[k].most * made[k].facts.div));
+  const dear = (facts) => { const { eighty, played, div } = facts; return budget !== undefined && (played?.eighty ?? eighty) / div > budget ? overOf(costsOf(facts).most) : undefined; };
+  const isHis = made[key].on !== CHEAPEST; // the other tabs go by Cheapest, and the page doesn't then
   const about = (k) => [k === pick && bestOf({ final, more, budget, over, isLast: k === keys.at(-1), isPart: Object.keys(lacks).length > 0 }), isWhole(k) && '1:1. Everything you asked for.',
     k !== pick && !isWhole(k) && list(changesBetween(choices, made[pick].version, made[k].version).map((c) => c.text)), isDear(k) && overBy(k)].filter(Boolean).join('\n');
   const step = (k) => k && { key: k, by: { ...inDiv(made[k].avg - made[key].avg), sign: made[k].avg < made[key].avg ? '−' : '+' }, lines: changesBetween(choices, made[key].version, made[k].version) };
   const at = keys.indexOf(key);
   return {
-    tabs: keys.map((k) => ({ key: k, on: k === key, avg: inDiv(made[k].avg), tip: about(k) })), down: step(keys[at - 1]), up: at < 0 ? undefined : step(keys[at + 1]),
-    over: isDear(key) ? [over && !more && key === pick && (final ? 'Nothing finishes under your budget. This is the cheapest.' : 'Nothing priced so far finishes under your budget.'), overBy(key)].filter(Boolean).join('\n') : undefined,
+    tabs: keys.map((k) => ({ key: k, on: k === key, avg: inDiv(made[k].avg), tip: [about(k), isHis && 'At Cheapest, like all of these.'].filter(Boolean).join('\n') })), down: step(keys[at - 1]), up: at < 0 ? undefined : step(keys[at + 1]),
+    over: dear(made[key].facts) ? [over && !more && key === pick && !isHis && (final ? 'Nothing finishes under your budget. This is the cheapest.' : 'Nothing priced so far finishes under your budget.'), dear(made[key].facts)].filter(Boolean).join('\n') : undefined, dear,
     looking: Boolean(more) && !final && !chosen, rest: more || keys.some(isWhole) || Object.keys(lacks).length ? undefined : restOf(whole, final),
   };
 }
@@ -255,9 +259,10 @@ function inBrief(label) {
   const name = plain(label).replace(/ \/ /g, ' + ').replace(/[+-]?[\d.]+%? to (?=\d)/g, '').replace(/[+-]?[\d.]+%? ?(to |increased )?(maximum )?/g, '').replace(/ Resistance\b/g, '');
   return `${tier ? `T${tier} ` : ''}${name}`;
 }
-/** What to call these crafts, `{ base, wants, level, at }`, so that no two are called the same. */
+/** What to call these crafts, `{ base, wants, level, at, settings }`, so that no two are called the same. */
 export function namesOf(crafts) {
-  const names = crafts.map(({ base, wants }) => [base, wants.map(inBrief).join(', ')].filter(Boolean).join(': '));
+  const plainly = crafts.map(({ base, wants }) => [base, wants.map(inBrief).join(', ')].filter(Boolean).join(': '));
+  const names = plainly.map((name, i) => { const { time = CHEAPEST } = crafts[i].settings ?? {}; return time === CHEAPEST || plainly.indexOf(name) === plainly.lastIndexOf(name) ? name : `${name} (${TIME_NAMES[time].toLowerCase()})`; });
   const when = (at) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   return names.map((name, i) => {
     const levels = crafts.filter((_, j) => names[j] === name).map((c) => c.level);
@@ -273,7 +278,7 @@ export const dayOf = (at) => (at ? new Date(at).toLocaleDateString('en-GB', { da
  * planner or another league's prices said so. `spent` is on the item in his hand, or on the last one he finished, and `sold` what that went for.
  */
 export function savedView(crafts, { league, stamp }) {
-  const names = namesOf(crafts.map((c) => ({ base: c.target.name ?? c.target.base, wants: c.wants, level: c.target.level, at: c.at })));
+  const names = namesOf(crafts.map((c) => ({ base: c.target.name ?? c.target.base, wants: c.wants, level: c.target.level, at: c.at, settings: c.settings })));
   const div = (n) => ({ n: digits(n), unit: 'div' });
   const rows = crafts.map(({ id, target, wants, league: its, stamp: by, cost = {}, spent, made, done, underWay, gone }, i) => {
     const last = made.at(-1);
@@ -376,27 +381,61 @@ export function costsOf(facts) {
   };
 }
 
+/** How many bases one takes and how long that is, on average. Nothing for a plan from before that was counted. */
+function paceOf({ takes, materials }) {
+  if (takes === undefined) return {};
+  const base = materials.find((m) => m.base);
+  return { bases: { n: wholeOf(base.count), tip: `White ones, on average.${enoughOf(base)}` }, takes: { says: howLong(takes), tip: `On average, at ${TIMED}.\nThat's without ${UNTIMED}.` } };
+}
+const plusOr = (x, says) => `${x < 0 ? '−' : '+'}${says(Math.abs(x))}`;
+const someBases = (n) => `${digits(n)} ${digits(n) === '1' ? 'base' : 'bases'}`;
+/** How much longer one takes, and how many more bases, leaving out what's nothing: "−14 min", "−15 bases". */
+const inTime = (seconds, bases) => [...(Math.abs(seconds) < 1 ? [] : [plusOr(seconds, howLong)]), ...(Math.abs(bases) < 0.05 ? [] : [plusOr(bases, someBases)])];
+/** A plan next to the cheapest, by what each was worked out to: "+1.7 div, −14 min, −15 bases". */
+function besides(facts, cheapest) {
+  const { cost, seconds, bases, isSame } = nextTo(facts.solved.plan, cheapest.solved.plan);
+  const { words } = moneyIn(facts);
+  return isSame ? 'Same plan as Cheapest.' : `${[plusOr(cost, words), ...inTime(seconds, bases)].join(', ')} next to Cheapest.`;
+}
+/**
+ * The version on the page at each time setting: a tab for each, with what it comes to or `isNone` where it isn't worked out. `timing` is the one that's being worked out. `dear` says what's wrong with one that's over the budget, in the
+ * words of the other tabs.
+ */
+export function timesView(times, { on, timing, dear = () => undefined }) {
+  return TIMES.map((time) => {
+    const { facts, error } = times[time] ?? {};
+    const cheapest = times[CHEAPEST]?.facts;
+    const over = facts && dear(facts);
+    const { avg } = facts ? costsOf(facts) : {};
+    const { bases, takes } = facts ? paceOf(facts) : {};
+    const says = facts ? time === CHEAPEST ? 'The cheapest way there is.' : cheapest ? besides(facts, cheapest) : 'Click Cheapest to see it next to that.' : error ? `No answer. ${error}` : timing === time ? 'Working it out.' : 'Click to work it out.';
+    return { time, name: TIME_NAMES[time], on: time === on, avg, takes: takes?.says, bases: bases && `${bases.n} ${bases.n === '1' ? 'base' : 'bases'}`, isNone: !facts, isTiming: timing === time, amber: Boolean(over || (error && !facts)), tip: [says, over].filter(Boolean).join('\n') };
+  });
+}
+
 /** The Versions window for a solved craft. `name` is what the item's base is called, and `lesser` which version of the item it is, if it's one of several. */
 export function versionView(facts, data, name, lesser) {
   const { locked } = facts.solved.plan;
-  return { name, about: `Item level ${facts.craft.level}`, rows: targetRows(facts.craft, data, lesser), ...costsOf(facts), dead: locked >= RARE ? chanceOf(locked) : undefined, materials: materialsOf(facts, name), unpriced: unpricedIn(facts), buy: facts.trade.link };
+  return { name, about: `Item level ${facts.craft.level}`, rows: targetRows(facts.craft, data, lesser), ...costsOf(facts), ...paceOf(facts), dead: locked >= RARE ? chanceOf(locked) : undefined, materials: materialsOf(facts, name), unpriced: unpricedIn(facts), buy: facts.trade.link };
 }
 
-/** The ways on from a pasted item, and which one is `open`: the cheapest first, then others with how much `more` each costs, and a new base last. `cards` are their first moves, `card` is the cheapest's, and `known` are the lines he pasted. `apart` is why a new base isn't for the craft he saved, if it isn't: the plan is made for what he holds. */
+/** The ways on from a pasted item, and which one is `open`: the plan's own first, then others with how much `more` each costs, and a new base last. Where his time counts the plan's own is the best for both, so another can cost less and take longer. `cards` are their first moves, `card` is the cheapest's, and `known` are the lines he pasted. `apart` is why a new base isn't for the craft he saved, if it isn't: the plan is made for what he holds. */
 export function routesView(facts, cards, open, apart, known) {
   const { inDiv } = moneyIn(facts);
+  const best = (facts.time ?? CHEAPEST) === CHEAPEST ? 'cheapest' : 'best';
+  const longer = ({ seconds, bases }) => { const { plan } = facts.solved; const by = best === 'best' ? inTime(seconds - plan.seconds, bases - plan.overs.times) : []; return by.length ? `\n${by.join(', ')} next to the first.` : ''; };
   const { avg, most, bound, marks } = costsOf(facts);
   const own = () => ({ card: cardView(cards[0], facts, facts.solved.plan.now?.instead, known), avg, most, bound, marks });
   const other = (o, card) => ({
     card: cardView(card, facts, undefined, known), fresh: o.fresh, avg: inDiv(o.total), most: inDiv(o.eighty), bound: o.fresh && apart.length ? 'At least' : undefined,
     marks: o.fresh && apart.length ? [`${apart.join(' ')} It's worked out properly once you start it.`] : o.unproven.map(unprovenLine),
-    tip: o.fresh ? `Puts this one aside and starts clean.\nA white base is included, item level ${facts.craft.level}.` : 'Starts with this move once, then goes the cheapest way from there.',
+    tip: `${o.fresh ? `Puts this one aside and starts clean.\nA white base is included, item level ${facts.craft.level}.` : `Starts with this move once, then goes the ${best} way from there.`}${longer(o)}`,
   });
   const [cheapest] = facts.waysOn;
   const { instead } = facts.solved.plan.now ?? {};
   const isRefused = (w) => w.own && instead && !instead.use; // and nothing does its job, so it lands nothing
   const isMore = (w) => inDiv(w.total - cheapest.total).n !== '0';
-  const ways = facts.waysOn.map((w, i) => ({ ...(w.own ? own() : other(w, cards[i])), hit: isRefused(w) ? undefined : hitOf(cards[i]), ...(i ? { more: isMore(w) ? inDiv(w.total - cheapest.total) : undefined } : { tip: 'Cheapest from here.' }) }));
+  const ways = facts.waysOn.map((w, i) => ({ ...(w.own ? own() : other(w, cards[i])), hit: isRefused(w) ? undefined : hitOf(cards[i]), ...(i ? { more: isMore(w) ? { ...inDiv(w.total - cheapest.total), sign: w.total < cheapest.total ? '−' : '+' } : undefined } : { tip: `${title(best)} from here.` }) }));
   const isAlike = (a, b) => a !== b && a.card.name === b.card.name && a.card.plus === b.card.plus;
   return { card: ways[0].card, open, ways: ways.map((w) => ({ ...w, note: ways.some((x) => isAlike(w, x)) ? w.card.note : undefined })) }; // where two would read the same
 }

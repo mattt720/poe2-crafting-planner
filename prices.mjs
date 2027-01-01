@@ -88,7 +88,7 @@ export function nameListings(sheet, data, currency) {
 }
 
 // ---- Listings: one flat key per thing with a price, spelled as the engine's listingOf does ('bone:rib', 'mark:hide_perfect').
-const listingsOf = (s) => [
+export const listingsOf = (s) => [
   ...Object.keys(s.prices), ...Object.keys(s.omens), ...Object.keys(s.bones).map((k) => `bone:${k}`), ...Object.keys(s.forgemarks).map((k) => `mark:${k}`),
 ];
 const spot = (listing) => (listing.startsWith('bone:') ? ['bones', listing.slice(5)] : listing.startsWith('mark:') ? ['forgemarks', listing.slice(5)]

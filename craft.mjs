@@ -2,6 +2,7 @@
 //   node craft.mjs crafts/A.json                        a craft file
 //   node craft.mjs item.txt --base "6 div"              a pasted item, every modifier on it wanted at its tier or better
 //   node craft.mjs crafts/A.json --holding item.txt     what to do next with the item you have
+// --time quicker pays a few percent more to save time, and --time few more than that to buy fewer bases (pace.mjs).
 // "-" reads the item from standard input. --save crafts/new.json keeps a pasted item as a craft file to edit.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ import { essencesFor, loadPrices, mergePrices, nameListings, priceAt, sheetMoved
 import { contemptListing, craftFromItem, eachChoice, heldItem, isCorrupted, jewelListings, readBack, readCraft, readItem, readTarget, runesMissing } from './read.mjs';
 import { gapsFor, isOff, isUnsure, readMechanics, readRules, rulesFor } from './rules.mjs';
 import { NOT_WORTH_IT, cheaperOf, choiceOf, fluxesOf, gameData, isJewel, modLabel, placesOf, sameKind, solveApart, unmeasured, wantsBreach, wantsChill } from './solve.mjs';
+import { CHEAPEST, perHourOf, weightOf, withTime } from './pace.mjs';
 import { isFree, leaveOut, leftOutBy, waysRound } from './routes.mjs';
 import { tradeLinks } from './trade.mjs';
 import { roomToSpare } from './turns.mjs';
@@ -100,7 +102,7 @@ async function planWithin(job, { plan, wait, signal }) {
   const without = async () => {
     const plain = await safely(solved({ ...job.craft, excluded: [...job.craft.excluded, ...fluxes] }));
     const late = await Promise.race([best, wait(FLUXES_GET).then(() => TOO_LONG)]);
-    return late.failed || late.cost > plain.cost ? { ...plain, fluxes: 'failed' } : late;
+    return late.failed || weightOf(late) > weightOf(plain) ? { ...plain, fluxes: 'failed' } : late;
   };
   const other = without();
   return Promise.race([settled.then((x) => x ?? other), other]);
@@ -168,7 +170,7 @@ async function weighed({ alone, ...job }, plan, how, leftOut = [], cheapest) {
   }));
   const solved = { plan, ...await guessed, ways: await ways, leftOut, waysUntried: slow ? others : [] };
   const than = cheapest ?? solved;
-  const free = solved.ways.find((w) => isFree(w, than.plan, than.rarer, job.held ? 0 : job.startCost));
+  const free = solved.ways.find((w) => isFree(w, than.plan, than.rarer, job.held ? 0 : withTime(job).startCost));
   if (!free) return solved;
   return weighed({ ...job, alone }, { ...free.plan, fluxes: free.plan.fluxes ?? (noFluxes.length ? plan.fluxes : undefined) }, { ...how, begun: undefined }, [...leftOut, { ...free, instead: plan }], than);
 }
@@ -192,9 +194,9 @@ export const startCostOf = (base, runes, sheet) => runes.reduce((sum, r) => sum 
  * Everything the answer to this craft says, worked out and not yet worded (see facts.mjs). `prices` is what loadPrices gives, `base` what a white base costs if the craft's file doesn't say,
  * `pasted` whether he pasted the item, `roomPasted` and `corrupted` what the plan leaves out of that one, `holding` a pasted item he's partway through, `readAs` how he said to read that one (readItem's choices), and three promises: `posts`, GGG's patch posts, `past`,
  * what lookBack gives, and `newer`, what newerPlanner gives. The check passes its own `done`, `league` (the last one worked in), `leagues`,
- * `solve`, `mechanics` and `rulebook`, and `steady` (see `solve` in solve.mjs).
+ * `solve`, `mechanics` and `rulebook`, and `steady` (see `solve` in solve.mjs). `time` is his setting (pace.mjs), with what an hour is worth in div (`perHour`) and the `cheapest` plan where those were worked out before.
  */
-export async function factsFor({ given, prices, base: said, pasted, roomPasted, corrupted, holding, readAs, posts, past, newer, done, leagues = ownFile('leagues.json'), league = lastLeague(), mechanics = readMechanics(), rulebook = readRules(mechanics), solve = cost, steady, now = Date.now() }) {
+export async function factsFor({ given, prices, base: said, pasted, roomPasted, corrupted, holding, readAs, posts, past, newer, done, leagues = ownFile('leagues.json'), league = lastLeague(), mechanics = readMechanics(), rulebook = readRules(mechanics), solve = cost, steady, now = Date.now(), time = given.time ?? CHEAPEST, perHour, cheapest }) {
   const began = Date.now();
   const data = gameData();
   const currency = engineFile('currency.json');
@@ -225,13 +227,15 @@ export async function factsFor({ given, prices, base: said, pasted, roomPasted, 
   const about = { category: baseItem.category, level: craft.level, wanted: craft.targets.map((t) => t.modId), three: craft.contempt?.needed, levels: craft.targets.some((t) => /\bto Level of\b/.test(data.mods.get(t.modId).text)) };
   const locked = item?.rows.some((r) => r.fractured && !r.crafted);
   const reasons = (plan) => waysRound(plan, { rules: rulesFor(rules, about).filter((r) => r.id !== 'void-flux-tiers' || tiersMatter({ craft, sheet })), mechanics, base: baseItem, names, locked });
-  const solved = await solve({ craft, alone, reasons, startCost, sheet, switches, breachUnsure: isUnsure(rules, 'breachOnFractured'), held: item && heldItem(item, craft), steady });
+  const job = { craft, alone, reasons, startCost, sheet, switches, breachUnsure: isUnsure(rules, 'breachOnFractured'), held: item && heldItem(item, craft), steady };
+  const pace = await beforeTime(job, { time, perHour: perHour && perHour * sheet.prices.divine, cheapest }, solve); // at the price of a div it's costed at, which isn't the sheet's where GGG's feed has another
+  const solved = pace.solved ?? await solve({ ...job, time: pace.time, perHour: pace.perHour });
   const { patch, moved, unsure, back } = await newsOf({ prices, market, posts, past, newer, done, leagues, league, mechanics, rules, unnamed, now });
   const missing = gapsFor(mechanics, about, prices.sheet.league);
   if (solved.plan.failed) throw new Error(`No answer for this one. ${solved.plan.failed}${solved.plan.ranOut && !solved.plan.tooBig ? ` ${BIG}` : ''}${missing.off.length ? ` Left out, because mechanics.txt doesn't have them in this league: ${missing.off.join(', ')}.` : ''}`);
 
   return factsOf({
-    patch, moved, unsure, missing, avoided: leftOutBy(given, { base: baseItem, names }), given, craft: solved.plan.craft ?? craft, goesFor: onlyFor(solved.plan.craft, craft).map(label), solved, rules: rulesFor(rules, about), market, sheet, names, startCost, base, mine: said ? mine : { base: filed, ...mine }, asOf, holding: Boolean(item),
+    time: pace.time ?? time, perHour: pace.perHour, cheapest: pace.cheapest, patch, moved, unsure, missing, avoided: leftOutBy(given, { base: baseItem, names }), given, craft: solved.plan.craft ?? craft, goesFor: onlyFor(solved.plan.craft, craft).map(label), solved, rules: rulesFor(rules, about), market, sheet, names, startCost, base, mine: said ? mine : { base: filed, ...mine }, asOf, holding: Boolean(item),
     trade: await tradeLinks(craft, data, { league: market.league, ...(jewel && { baseName: baseItem.name }) }, fluxesOf({ craft, sheet })), version: engineFile('version.json'), doubt: doubtOf(baseItem), guessed: unmeasured(baseItem), pasted, roomPasted: jewel ? roomPasted : undefined, corrupted, jewel: jewel && { noPrice: jewelListings(craft, data).filter((l) => !priced(l)).map((l) => names.get(l)) }, seconds: (Date.now() - began) / 1000, now,
     vials: vials.map((l) => ({ name: names.get(l), brings: baseItem.pools.bloodforged[l.slice(10)].length })), noPrice: craft.vials.filter((l) => !priced(l)).map((l) => names.get(l)),
     wants: placesOf(craft.ends).map((t) => choiceOf((t.either ? craft.ends.filter((x) => x.slot === t.slot) : [t]).map(label))), read: item && readBack(item), locked, crafted: item?.rows.some((r) => r.crafted),
@@ -260,6 +264,17 @@ export async function newsOf({ prices, market, posts, past, newer, done, leagues
 /** The whole answer as text, from what `factsFor` takes. */
 export const answerFor = async (asked) => answer(await factsFor(asked));
 
+/** How the cheapest plan is made where it's only there to go by: without the guesses. */
+const PLAN_ONLY = { guesses: () => ({}), begin: () => undefined };
+/** What a time setting needs to know first: the `cheapest` plan for the same item, and what an hour is worth by it. Nothing at Cheapest, or where it was worked out before (`perHour`). Without a plan to go by, that's the answer (`solved`). */
+async function beforeTime({ reasons: _, ...job }, { time, perHour, cheapest }, solve) {
+  if (time === CHEAPEST) return {};
+  if (perHour) return { time, perHour, cheapest };
+  const { plan } = await solve(job, PLAN_ONLY);
+  if (plan.failed || plan.finished) return { time: CHEAPEST, solved: { plan } };
+  return !(perHourOf(plan) > 0) ? { time: CHEAPEST } : { time, perHour: perHourOf(plan), cheapest: plan };
+}
+
 const isCraftFile = (text) => text.trimStart().startsWith('{');
 
 /** What he typed or pasted, as a craft. `choices` say how to read a paste (readItem). */
@@ -284,15 +299,15 @@ function leftOut(given, without, prices) {
 export const roomOn = (text) => /^\+1 (Prefix|Suffix) Modifier allowed/m.exec(text)?.[0];
 
 async function main() {
-  const { values: opt, positionals: [file, ...more] } = parseArgs({ allowPositionals: true, options: { without: { type: 'string', multiple: true, default: [] }, base: { type: 'string' }, holding: { type: 'string' }, save: { type: 'string' } } });
-  if (!file || more.length) throw new Error('Usage: node craft.mjs <craft.json or item.txt> [--base "6 div"] [--holding item.txt] [--without hides] [--save crafts/new.json]');
+  const { values: opt, positionals: [file, ...more] } = parseArgs({ allowPositionals: true, options: { without: { type: 'string', multiple: true, default: [] }, base: { type: 'string' }, holding: { type: 'string' }, save: { type: 'string' }, time: { type: 'string' } } });
+  if (!file || more.length) throw new Error('Usage: node craft.mjs <craft.json or item.txt> [--base "6 div"] [--holding item.txt] [--without hides] [--time quicker] [--save crafts/new.json]');
   if (opt.save && existsSync(opt.save)) throw new Error(`${opt.save} already exists. Pick another name.`);
   const input = readText(file);
   const holding = opt.holding && readText(opt.holding);
   const [posts, newer] = [fetchPosts(), newerPlanner()]; // beside the prices and the solving, so they hardly ever add any time
   const prices = await loadPrices(engineFile('currency.json'));
   const past = lookBack(prices.sheet.league, engineFile('currency.json'), ownFile('leagues.json'));
-  const given = leftOut(readGiven(input, prices), opt.without, prices);
+  const given = { ...leftOut(readGiven(input, prices), opt.without, prices), ...(opt.time !== undefined && { time: opt.time }) };
   const pasted = !isCraftFile(input);
   const still = () => { console.error('Still working it out. A big craft can take 5 minutes, and more on a slow or busy computer.'); patience = setTimeout(still, AGAIN); };
   let patience = setTimeout(still, SLOW);

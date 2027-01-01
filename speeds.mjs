@@ -1,6 +1,6 @@
 // What Quick, Normal and Full each do with a craft, and solving one for the windows that way.
 import { factsFor, guessesOf, planOf, wayOf, weightsAhead } from './craft.mjs';
-import { inTwo } from './progress.mjs';
+import { oneByOne, inTwo } from './progress.mjs';
 import { inShort, isPlain } from './typed.mjs';
 
 export const SPEEDS = ['quick', 'normal', 'full'];
@@ -8,6 +8,7 @@ export const SPEEDS = ['quick', 'normal', 'full'];
 export const URGENT = 3;
 export const SOON = 2;
 const PLAN = 0.5; // of the wait is for the plan, where guesses about it come after
+const AHEAD = { quick: 50, normal: 33, full: 25 }; // percent of it is for the cheapest plan, where that has to be made first
 
 /**
  * How each speed costs a craft: Quick only makes the plan, Normal tries the guesses that move a cost the most, and Full all of them however long they take. `kept` gets
@@ -36,8 +37,9 @@ export async function solvedFor({ target, settings, prices: { base, ...mine }, r
     const { prices, posts, past, newer } = await feeds;
     if (signal.aborted) throw new Error('Stopped.');
     const stopped = new Promise((_, reject) => { signal.addEventListener('abort', () => reject(new Error('Stopped.')), { once: true }); });
-    const solve = (job) => costing(hurried(job, settings.speed), howFor(settings.speed, { ...how, kept: walks ? kept : undefined, stopped: signal }));
-    const facts = await Promise.race([factsFor({ given: { ...target, myPrices: mine }, prices, base, pasted: true, roomPasted, holding, readAs: choices, posts, past, newer, solve }), stopped]);
+    const next = oneByOne(how.said);
+    const solve = (job, also) => costing(hurried(job, settings.speed), { ...howFor(also ? 'quick' : settings.speed, { ...how, said: next(also && AHEAD[settings.speed]), kept: walks ? kept : undefined, stopped: signal }), ...also }); // `also` is for the plan a time setting goes by
+    const facts = await Promise.race([factsFor({ given: { ...target, myPrices: mine }, prices, base, pasted: true, roomPasted, holding, readAs: choices, posts, past, newer, solve, time: settings.time, perHour: settings.perHour }), stopped]);
     walk = facts.solved.plan.walk;
     return { facts, walk };
   } catch (e) {

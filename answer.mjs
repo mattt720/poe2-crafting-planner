@@ -22,6 +22,14 @@ const partOf = (p) => (p >= 0.995 ? 'nearly all' : percent(p)); // of a cost, wh
 const title = (word) => word[0].toUpperCase() + word.slice(1);
 export const list = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 
+/** The time settings by name (pace.mjs). */
+export const TIME_NAMES = { cheapest: 'Cheapest', quicker: 'Quicker', few: 'Few bases' };
+/** How long something takes: "40 s", "39 min" or "2.5 h". */
+export const howLong = (seconds) => (seconds < 59.5 ? `${Math.max(1, Math.round(seconds))} s` : seconds < 7200 ? `${Math.round(seconds / 60)} min` : `${digits(seconds / 3600)} h`);
+/** What that counts, and what it doesn't. */
+export const TIMED = '15 s for a base and a second or more for every click';
+export const UNTIMED = 'thinking, trading for orbs or looking at the planner';
+
 /** A price in exalts, as he reads it. */
 export const moneyAt = ({ prices: { divine, chaos } }) => (ex) => `${digits(ex / divine)} div (${digits(ex / chaos)}c)`;
 
@@ -63,9 +71,14 @@ function outcome(row) {
   return `Then: ${all.map(([what, p]) => `${what} (${percent(p)})`).join(', ')}${rest > 0.005 ? `, something else (${percent(rest)})` : ''}.${lose}`;
 }
 
+/** What another move costs next to the plan's. Where time counts, one can be cheaper and slower, or only go through more bases. */
+export function moreFor({ more, seconds, bases }, say) {
+  const isNothing = /^0(?!\.)/.test(say(Math.abs(more)));
+  return more < 0 && !isNothing ? `costs about ${say(-more)} less but takes ${seconds >= 1 ? `${howLong(seconds)} longer` : `${digits(bases)} more bases`}` : `costs ${isNothing ? 'as good as nothing' : `about ${say(more)}`} more`;
+}
 /** The move to make now, with what comes of it. Where the Alloy the plan names can't go on this very item, it's another, or whatever frees the way for one. */
 function nextMove(row, say) {
-  if (!row.instead) return `${row.action}.** ${outcome(row)}${row.second ? ` Next best: ${row.second.action.replace(/^Start over with/, 'start over on')}, which costs ${/^0(?!\.)/.test(say(row.second.more)) ? 'as good as nothing' : `about ${say(row.second.more)}`} more if you do it this once.` : ''}`;
+  if (!row.instead) return `${row.action}.** ${outcome(row)}${row.second ? ` Next best: ${row.second.action.replace(/^Start over with/, 'start over on')}, which ${moreFor(row.second, say)} if you do it this once.` : ''}`;
   const { by, use, clears, fractured } = row.instead;
   const why = `Your item has ${wordsOnly(by)} on it, so the game refuses ${short(row.action)}: an item holds one modifier of a kind.`;
   return clears ? `${use}.** ${why} ${use} clears the same slot. ${outcome(row)}` : `${use ?? 'start over on a new base'}.** ${why} ${use ? 'Nothing else clears that slot now, so take something off first, then paste the item again' : fractured ? 'Nothing else clears that slot, and that one is fractured' : 'Nothing this craft may use clears that slot or takes that one off'}.`;
@@ -129,11 +142,12 @@ function buySwap({ link, loose, makes, takes, start }, flux, under, hybridToo) {
 
 const NO_COST = { 'no-route': 'no route', 'no-room': 'not tried', 'too-big': 'too big to work out', 'too-slow': 'too much to work out in time', failed: 'more than I could work out' };
 
-/** How these facts put costs: `money` in div and chaos, `inDiv`, `inChaos`, and `off` for another solve of the same craft. */
+/** How these facts put costs: `money` in div and chaos, `inDiv`, `inChaos`, `some` in whichever fits, and `off` for another solve of the same craft. */
 function voiceOf(facts) {
   const inDiv = (ex) => `${digits(ex / facts.div)} div`;
   const off = (r) => { const { why, cost, bound } = costOf(facts, r); return why ? NO_COST[why] : `${{ exact: '', upper: 'at most ', lower: 'at least ' }[bound]}${inDiv(cost)}`; };
-  return { money: moneyAt(facts.sheet), inDiv, inChaos: (ex) => `${digits(ex / facts.chaos)}c`, off };
+  const inChaos = (ex) => `${digits(ex / facts.chaos)}c`;
+  return { money: moneyAt(facts.sheet), inDiv, inChaos, some: (ex) => (ex < facts.div ? inChaos(ex) : inDiv(ex)), off };
 }
 /** What a new start takes: "the base (1 div) and Astrid's Creativity (30c)". */
 const startsWith = ({ base, craft, names, sheet }, { inChaos }) => list([`the base (${base})`, ...craft.runes.map((r) => `${names.get(`rune:${r}`)} (${inChaos(sheet.prices[`rune:${r}`])})`)]);
@@ -149,7 +163,7 @@ export function answer(facts) {
 
   const ways = waysIn(facts, voice);
   return [
-    ...warnings, ...costLines(facts, voice, stamp), ...itemLines(facts, voice), ...aboutLines(facts, voice), ...heldLines(facts, voice), ...buyLines(facts, voice), ...ways.lines, '',
+    ...warnings, ...costLines(facts, voice, stamp), ...timeLines(facts, voice), ...itemLines(facts, voice), ...aboutLines(facts, voice), ...heldLines(facts, voice), ...buyLines(facts, voice), ...ways.lines, '',
     ...tableLines(facts, voice), ...afterTable(facts, voice, ways), ...doubtLines(facts, voice, ways),
     '', ...[...market.notes, ...facts.unsure, ...priceNotes(facts, voice), ...oddsNotes(facts), ...leftOutNotes(facts), ...engineNotes(facts)].map((n) => `- ${n}`), '', `Worked out in ${facts.seconds.toFixed(1)} s.`,
   ].join('\n');
@@ -157,7 +171,7 @@ export function answer(facts) {
 const waysIn = (facts, { off }) => wayLines(facts.solved, { say: off, ways: facts.ways, share: shareOf, odds: facts.jewel || facts.guessed ? 'if what you want is half as likely' : `if what you want is ${rarerBy(facts)}% rarer` });
 
 /** What the answer puts in bold that the windows have a place of its own for: the figures, the move and what rules one out. */
-const HAS_A_PLACE = /^(Cheapest|Expect |Next move|You'll use|The game refuses |Look at what's fractured|When something you don't want gets fractured)/;
+const HAS_A_PLACE = /^(Cheapest|Quicker|Few bases|Expect |Next move|You'll use|The game refuses |Look at what's fractured|When something you don't want gets fractured)/;
 const NOT_TRIED = "I haven't worked out what it costs with no "; // a route that ran out of time, which isn't in bold
 /** Everything else it puts in bold, a line each and without what's only for typing: the windows show these by the cost, so that nothing said here is hidden there. */
 export function warned(facts) {
@@ -172,12 +186,25 @@ export const unprovenLine = (r) => `Not proven yet: ${r.rule} To test it: ${r.ch
 const rarerBy = ({ doubt }) => (doubt.more - 1) * 100;
 
 /** The first lines: what it costs, and how far that can be trusted. */
-function costLines({ solved: { plan }, holding, route, bound, total, eighty, div, before, market, gap, played }, { money, inDiv }, stamp) {
-  const lines = [`**${holding ? 'Cheapest from here' : 'Cheapest'}: ${list(route)}. ${{ exact: 'About', upper: 'At most', lower: 'At least' }[bound]} ${money(total)} on average, under ${inDiv(eighty)} 80% of the time.** ${stamp}`];
+function costLines({ solved: { plan }, time, holding, route, bound, total, eighty, div, before, market, gap, played }, { money, inDiv }, stamp) {
+  const lines = [`**${TIME_NAMES[time]}${holding ? ' from here' : ''}: ${list(route)}. ${{ exact: 'About', upper: 'At most', lower: 'At least' }[bound]} ${money(total)} on average, under ${inDiv(eighty)} 80% of the time.** ${stamp}`];
   if (plan.ranOut) lines.push(`**The engine stopped before it was sure, so there may be a cheaper way than this.** ${BIG}`);
   if (before) lines.push(...settling(market.league, total / div, before));
   if (gap) lines.push(`**Expect ${money(played.cost)} instead, ${percent(Math.abs(gap))} ${gap > 0 ? 'more' : 'less'}, and under ${inDiv(played.eighty)} 80% of the time.** That's what this plan costs when it's played out ${plan.plays.toLocaleString('en-GB')} times on the real modifier list. The rest of this answer is worked out by a shortcut that doesn't remember which junk is on the item.`);
   return lines;
+}
+
+/** How long it takes, and with a time setting what it is next to the cheapest plan. */
+function timeLines({ takes, materials, holding, beside }, { some }) {
+  if (takes === undefined) return [];
+  const [{ count }] = materials;
+  const bases = `${digits(count)} ${holding ? 'new ' : ''}base${digits(count) === '1' ? '' : 's'}`;
+  return [`Time: about ${howLong(takes)}${digits(count) === '0' ? '' : ` and ${bases}`} on average, at ${TIMED}. That's without ${UNTIMED}.${beside ? ` ${besideWords(beside, some)}` : ''}`];
+}
+function besideWords({ cost, seconds, bases, isSame }, some) {
+  if (isSame) return "It's the cheapest plan as well.";
+  const more = (x, words, [up, down] = ['more', 'less']) => `${words(Math.abs(x))} ${x > 0 ? up : down}`;
+  return `Next to the cheapest plan that's ${list([more(cost, some), ...(Math.abs(seconds) < 1 ? [] : [more(seconds, howLong)]), ...(Math.abs(bases) < 0.05 ? [] : [more(bases, (n) => `${digits(n)} base${digits(n) === '1' ? '' : 's'}`, ['more', 'fewer'])])])}.`;
 }
 
 /** What it makes, and what it reads his item as. */
@@ -210,9 +237,9 @@ const picksIn = (plan, craft) => plan.rows.filter((r) => craft.picks && r.action
 
 /** What to do with the item he holds. */
 function heldLines(facts, voice) {
-  const { holding, solved: { plan }, noRune, names, sheet, div } = facts;
+  const { holding, solved: { plan }, noRune, names, sheet } = facts;
   const lines = [];
-  if (holding) lines.push(`**Next move: ${plan.now ? nextMove(plan.now, (ex) => (ex < div ? voice.inChaos(ex) : voice.inDiv(ex))) : `start over on a new base.** ${plan.drop ?? NOT_WORTH_IT}`}`,
+  if (holding) lines.push(`**Next move: ${plan.now ? nextMove(plan.now, voice.some) : `start over on a new base.** ${plan.drop ?? NOT_WORTH_IT}`}`,
     `The cost is what finishing your item takes on top of what's already in it. Starting over means paying again for ${startsWith(facts, voice)}.`);
   for (const r of noRune) lines.push(`**I can't see ${names.get(`rune:${r}`)} on your item, and no step here adds it.** If it isn't in yet, add ${voice.inChaos(sheet.prices[`rune:${r}`])}.`);
   if (plan.stuck) lines.push("Fractured modifiers you didn't ask for stay on your item: those slots can never be changed.");

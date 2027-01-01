@@ -1,5 +1,6 @@
-// A solved craft on the desk: whether it has a plan, what it holds on to, and what's written down of it.
+// A solved craft on the desk: whether it has a plan, at which time settings, what it holds on to, and what's written down of it.
 import { isDeepStrictEqual } from 'node:util';
+import { CHEAPEST, perHourOf } from './pace.mjs';
 import { isOutdated, stamp } from './packed.mjs';
 import { readTarget } from './read.mjs';
 import { basePrice, readAs, repriced } from './typed.mjs';
@@ -11,12 +12,38 @@ export const figuresOf = (facts) => ({ avg: facts.played?.cost ?? facts.total, m
 export const isPlan = (solved) => Boolean(solved?.facts && !solved.facts.solved.plan.finished);
 /** The plan he has there: that one, or the one from before while the next is being worked out. */
 export const planIn = (solved) => (isPlan(solved) ? solved : solved?.before?.solved);
+const each = (things, of) => Object.fromEntries(Object.entries(things ?? {}).map(([key, thing]) => [key, of(thing, key)]));
+
+/** The time setting a plan was made at (pace.mjs). One from before there were any is the cheapest. */
+export const timeOf = ({ settings: { time = CHEAPEST } }) => time;
+/** His settings at this one, for an item of its own: what an hour is worth goes by its cheapest plan, so that one isn't there until it's made. */
+export const atTime = ({ perHour: _, ...settings }, time = CHEAPEST, perHour = undefined) => ({ ...settings, time, ...(perHour && { perHour }) });
+/** The job with what an hour came to be worth, in div, for whatever comes after: a paste, or going on with it another day. */
+export const rated = (job, { time, perHour, div } = {}) => (perHour && !job.settings.perHour ? { ...job, settings: atTime(job.settings, time, perHour / div) } : job);
+/**
+ * A version with another plan or more of one it has: `{ version, asGood, avg, most, times, on }`. `asGood` is the trade search for it, and `times` has its plan at each time setting it was worked out at, and the one that's `on` the page is the version's own
+ * too, so that whatever reads that needn't know. What it costs next to other versions (`avg`, `most`) is always at Cheapest.
+ */
+export function planned({ version, asGood, avg, most, times, on }, plan, isOn = false) {
+  const time = timeOf(plan.job);
+  const all = { ...times, [time]: { ...times?.[time], ...plan } };
+  const now = isOn || on === undefined ? time : on;
+  return { version, asGood, ...(time === CHEAPEST && plan.facts ? figuresOf(plan.facts) : { avg, most }), times: all, on: now, ...all[now] };
+}
+/** The job of that version's cheapest plan at another time setting. */
+export function jobAt({ times: { [CHEAPEST]: { job, facts } } }, time) { return { ...job, settings: atTime(job.settings, time, perHourOf(facts.solved.plan) / facts.div) }; }
+/** A plan that isn't one of several versions as the only one there is, so that it can have one at each time setting too. */
+export const asOne = ({ job, facts, walk, feeds, ...solved }) => (solved.climb ? { job, facts, walk, feeds, ...solved } : { ...solved, job, facts, walk, feeds, key: ONLY, climb: { isOne: true, choices: [], lacks: {}, unpriced: [], keys: [ONLY], made: { [ONLY]: planned({}, { job, facts, walk, weighed: !solved.isQuick }) }, feeds } });
+const ONLY = 'only';
+/** A version he's leaving: it goes on without the plans he isn't on, which are made again if he starts one. */
+export const onlyOn = ({ times, on, ...made }) => ({ ...made, on, times: each(times, (plan, time) => (time === on ? plan : { ...plan, walk: undefined })) });
+
 /** The plans it holds on to: its own, its other versions', and those of the one before. */
-export const walksOf = (solved) => (solved ? [solved.walk, ...Object.values(solved.climb?.made ?? {}).map((v) => v.walk), ...walksOf(solved.before?.solved)] : []);
+export const walksOf = (solved) => (solved ? [solved.walk, ...Object.values(solved.climb?.made ?? {}).flatMap(({ times }) => Object.values(times).map((plan) => plan.walk)), ...walksOf(solved.before?.solved)] : []);
 /** A solve with nothing more to come: of the versions it made, only those on the page keep their plan, because each holds on to memory. */
 export const ended = ({ climb, ...solved }) => ({ ...solved, stop: undefined, weighing: false, ...(climb && { climb: { ...climb, made: Object.fromEntries(climb.keys.map((key) => [key, climb.made[key]])) } }) });
 /** One that's ended without the plans of its versions, to put back later: they're made again as he starts them. */
-export const unplanned = (solved) => { const { climb, ...rest } = ended(solved); return { ...rest, walk: undefined, before: undefined, climb: { ...climb, made: Object.fromEntries(Object.entries(climb.made).map(([key, m]) => [key, { ...m, walk: undefined }])) } }; };
+export const unplanned = (solved) => { const { climb, ...rest } = ended(solved); return { ...rest, walk: undefined, before: undefined, climb: { ...climb, made: each(climb.made, (made) => ({ ...made, walk: undefined, times: each(made.times, (plan) => ({ ...plan, walk: undefined })) })) } }; };
 /** Whether what's written down of a craft says what this does of its cost. */
 export const isCostAsIn = (kept, about) => JSON.stringify([kept.cost, kept.prices]) === JSON.stringify([about.cost, about.prices]);
 /** The settings that are his, and not a saved craft's that he opened. */
@@ -85,15 +112,15 @@ export function startedOf({ settings, text, choices, given, any, base, baseDay, 
   const his = repriced({ prices: { ...prices, base }, since: { ...since, base: baseDay } }, paid === base ? {} : { base: paid }); // the same number is as old as it was
   return { target, settings: { ...settings, how: 'exact' }, ...his, text, choices, ...(any.length && { any, given }), ...(worth && { sells: worth }), league };
 }
-/** The one he `kept` that's the same as this, if there is one, with what this says a base costs and how long to think. */
+/** The one he `kept` that's for the same item, if there is one, with what this says a base costs and how long to think. It stays at its own time setting: what it cost him, and the plan kept with it, are at that. */
 export function askedAgain(kept, about) {
   if (!kept) return about;
   const { settings, prices: { base }, since } = about;
-  return { ...kept, settings, ...(base && base !== kept.prices.base && repriced({ prices: { ...kept.prices, base }, since: { ...kept.since, base: since.base } }, {})) };
+  return { ...kept, settings: atTime(settings, kept.settings.time), ...(base && base !== kept.prices.base && repriced({ prices: { ...kept.prices, base }, since: { ...kept.since, base: since.base } }, {})) };
 }
 /** The Craft page as it was for a craft he kept. */
 export function craftOf(kept, data) {
   const { id, target, any = [], settings, prices: { base, ...prices }, since = {}, text, choices = {} } = kept;
   const { base: baseDay = prices.asOf, ...days } = since;
-  return { ids: [id], text, choices, locks: [], any, settings: { ...settings, how: 'exact' }, ...askedOf(kept, data), base, baseDay, baseLevel: target.level, prices, since: days };
+  return { ids: [id], text, choices, locks: [], any, settings: { ...atTime(settings, settings.time), how: 'exact' }, ...askedOf(kept, data), base, baseDay, baseLevel: target.level, prices, since: days };
 }

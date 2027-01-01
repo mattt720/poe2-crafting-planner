@@ -35,6 +35,16 @@ const LONE = 0.15; // of the wait
 /** Lesser versions of an item: what each affix costs by itself, and then every version on the way up. */
 export const inClimb = (said) => inTwo(said, LONE);
 
+/** Answers made one after another. Each call is for the next one, which gets as far as `till` percent of it all, and gives back what to call with how far that one is. */
+export function oneByOne(said) {
+  let done = 0;
+  return (till = 100) => {
+    const from = done;
+    done = till;
+    return said && ((percent) => said(Math.floor(from + ((till - from) * percent) / 100)));
+  };
+}
+
 /** One solve in as many runs of the engine as it takes. Each call is for the next run, which is `share` of what's left, and gives the engine what to call as it goes. */
 export function inRuns(said, paced) {
   let done = 0;

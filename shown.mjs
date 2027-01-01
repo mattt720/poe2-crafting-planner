@@ -1,9 +1,10 @@
 // Everything the pages draw, from where he is on the desk (desk.mjs). It reads and decides nothing: how each piece looks in words is in views.mjs.
 import { isDeepStrictEqual } from 'node:util';
+import { howLong, TIME_NAMES } from './answer.mjs';
 import { COPY } from './update.mjs';
 import { HOUR } from './feeds.mjs';
 import { isOutdated, stamp } from './packed.mjs';
-import { isPlan, nameOf, typedFor } from './plans.mjs';
+import { isPlan, nameOf, timeOf, typedFor } from './plans.mjs';
 import { FRESH } from './prices.mjs';
 import { brokenCopies, brokenCrafts, copyTrouble, lostCrafts } from './saves.mjs';
 import { isJewel } from './solve.mjs';
@@ -12,9 +13,9 @@ import { whiteLink } from './trade.mjs';
 import { askedFor, easierFrom, levelFor, levelsFor, modsOn, tiersOf, withAll } from './tiers.mjs';
 import { amountOf, saleShown } from './typed.mjs';
 import { isSingle, stagesShown } from './whole.mjs';
-import { ageOf, cardView, finishedRows, heldRows, dayOf, missingFrom, moneyIn, namesOf, outlineOf, pastedRows, pricesView, routesView, savedView, stepsView, targetsOf, unpricedIn, versionView, wantsOf, worthShown } from './views.mjs';
+import { ageOf, cardView, finishedRows, heldRows, dayOf, missingFrom, moneyIn, namesOf, outlineOf, pastedRows, pricesView, routesView, savedView, stepsView, targetsOf, timesView, unpricedIn, versionView, wantsOf, worthShown } from './views.mjs';
 
-/** `state` is the desk's, `data` the game's, `crafts` are the ones he keeps, `kept` is the one of those that has the plan on Versions, `alike` one of the same item from before, `trends` what Market trends knows, `vaal` the Vaal Orb page, `look` which of the two pages of a move he uses, `isNew` whether this planner got itself a newer version just now, and `farOf` how far along a solve is, in percent. */
+/** `state` is the desk's, `data` the game's, `crafts` are the ones he keeps, `kept` is the one of those that has the plan on Versions, `alike` one of the same item from before, at any time setting, `trends` what Market trends knows, `vaal` the Vaal Orb page, `look` which of the two pages of a move he uses, `isNew` whether this planner got itself a newer version just now, and `farOf` how far along a solve is, in percent. */
 export function shownOf(state, { data, crafts, kept, alike, trends, vaal, look, isNew, farOf }) {
   const { view, craft, solved, move, resume } = state;
   const facts = { versions: solved?.facts, move: move?.job.facts, materials: move?.list?.facts, continue: resume.solved?.facts }[view];
@@ -86,17 +87,19 @@ function craftShown({ base, baseDay, baseLevel, budget, needs, ...craft }, marke
 }
 
 function versionsShown({ solved, move, market, craft }, { crafts, kept: its, alike, data, farOf }) {
-  const { facts, since, stop, weighing, error, job, climb, key, old } = solved;
+  const { facts, since, stop, weighing, timing, error, job, climb, key, old } = solved;
   const far = farOf(solved);
   const kept = old ? crafts.find((s) => s.id === job.id) : its;
   const begun = kept?.underWay && move?.id !== kept.id ? kept.id : undefined; // what he's holding can go on from Continue
   if (old) return { past: { ...old, day: dayOf(old.at) }, item: { ...itemShown(craft.item, data, undefined, 'all', job.asked.any, askedOn({ ...job.asked, locks: [], settings: { how: 'exact' } }, data)), name: craft.item.baseName }, begun };
   if (!facts) return { since: stop && since, far, error };
   if (facts.solved.plan.finished) return { error: 'That item already has everything on it.' };
-  const steps = climb && stepsView(climb, key, stop && !weighing);
+  const isSeveral = climb && !climb.isOne;
+  const { dear, ...steps } = isSeveral ? stepsView(climb, key, stop && !weighing) : {};
   const unsure = climb?.made[key].unsure;
+  const times = stop && !weighing ? undefined : timesView(climb?.made[key].times ?? { [timeOf(job)]: { facts } }, { on: timeOf(job), timing: weighing === 'time' ? timing : undefined, dear });
   const { link, ...asGood } = climb?.made[key].asGood ?? {};
-  const view = { ...versionView(facts, data, job.target.name, climb && { choices: climb.choices, version: climb.made[key].version, lacks: climb.lacks }), ...(link && { buy: link, asGood }), ...steps, ...(stop && { since, far, weighing }) };
+  const view = { ...versionView(facts, data, job.target.name, isSeveral && { choices: climb.choices, version: climb.made[key].version, lacks: climb.lacks }), ...(link && { buy: link, asGood }), ...steps, times, ...(stop && { since, far, weighing, timing: weighing === 'time' && climb.pace.clicked ? TIME_NAMES[timing] : undefined }) };
   const { by, ...worth } = worthShown(kept ?? alike ?? { sells: typedFor(craft.sells, job.target) }, { costs: Number(view.avg.n.replace(/,/g, '')), bound: view.bound, old: isOld(facts, market) });
   const own = new Map(pricesView(job).map((p) => [p.name, p]));
   const rows = view.materials.rows.map((m) => (m.each ? { ...m, own: own.get(m.name) } : m.isBase && own.get('base').old ? { ...m, own: own.get('base') } : m));
@@ -111,7 +114,7 @@ function moveShown({ job: by, list, whole, card, cards, known, rolled, swap, spe
   const now = isOn && !card.mixed ? { ...cardView(card, facts, swap, known), number: cards } : undefined;
   const stages = isOn && !isSingle(card) ? stagesShown({ ...more, job: by, card, cards }, missingFrom({ rows: [] }, craft, data).length, card.mixed || card.first ? undefined : now) : undefined;
   return {
-    look, stages, toGo: isOn ? inDiv(card.toGo) : undefined, mixed: Boolean(card?.mixed), single: Boolean(card && isSingle(card)),
+    look, stages, toGo: isOn ? { ...inDiv(card.toGo), takes: card.secondsToGo === undefined ? undefined : howLong(card.secondsToGo), at: TIME_NAMES[timeOf(job)] } : undefined, mixed: Boolean(card?.mixed), single: Boolean(card && isSingle(card)),
     name: job.target.name, outdated: isOutdated(by), number: cards, rarity: card?.item.rarity, rows: card && (turned && finished ? finishedRows(craft, data) : heldRows({ item: card.item, craft, data, known, finished, rolled, all: !finished })), waiting: Boolean(card?.waiting), card: now, finished, error, asks, since: solved?.stop && solved.since, far: farOf(solved), anew: solved?.anew, level: solved?.stop && solved.job.target.level !== job.target.level ? solved.job.target.level : undefined, old: isOld(facts, market),
     spent: inDiv(spent.div * facts.div), spentDiv: spent.div, atLeast: spent.atLeast, ...saleShown({ sold, soldAs }), profit: finished && sold !== undefined ? { ...inDiv((sold - spent.div) * facts.div), sign: sold < spent.div ? '−' : '+' } : undefined, allowed: Boolean(job.allowed), planned: Boolean(list), whole, back: !solved?.stop && sold === undefined && canGoBack({ ...more, job: by }),
     trail: trailView({ ...more, job: by, card, known, spent, sold, solved }),
@@ -123,7 +126,7 @@ const apartFrom = ({ target }, { allowed, target: { want } }) => [allowed && "Th
 function resumeShown({ target, item, asks, error, solved, cards, open }, { crafts, data, farOf }) {
   const chosen = crafts.find((c) => c.id === target) ?? crafts[0];
   const { facts, job } = solved ?? {};
-  const about = crafts.map((c) => ({ base: c.target.name ?? c.target.base, wants: wantsOf(c.target, data), level: c.target.level, at: c.at }));
+  const about = crafts.map((c) => ({ base: c.target.name ?? c.target.base, wants: wantsOf(c.target, data), level: c.target.level, at: c.at, settings: c.settings }));
   const names = namesOf(about);
   const done = facts?.solved.plan.finished;
   return {

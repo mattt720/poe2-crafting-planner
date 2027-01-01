@@ -101,13 +101,15 @@ export function changed(from, to, say) {
   const also = gone.loses.length || isFlux(from) ? landed(from, to, say).map(say.mod).filter((label) => !got.lands.includes(label) && !got.nearer.includes(label)) : [];
   return { ...got, lands: [...got.lands, ...also], ...gone, dead: isDead(to) };
 }
+/** What's left to pay from a state, and for the time it takes where that counts (pace.mjs): what goes between moves. What he sees is `expectedCost`. */
+export const weightLeft = (n) => n.weight ?? n.expectedCost;
 /** How many of the things he wants are on it, a choice he has twice counted once. */
 const wantedOn = (n, say) => new Set(n.present.map((m) => choicesWith(m, say) ?? keyOf(m))).size;
 /**
  * Whether a move gets him nowhere: whatever comes of it takes something wanted off, changes nothing or only changes which wanted resistance he has, and none
  * leaves less to pay than the `toGo` there was. So a Flux that makes one wanted resistance of another, unless the other is the harder one to get.
  */
-export const getsNowhere = (from, leads, toGo, say) => leads.every(([to]) => (to === from || isDead(to) || taken(from, to, say).length > 0 || (isFlux(from) && wantedOn(to, say) <= wantedOn(from, say))) && to.expectedCost >= toGo * (1 - AS_GOOD));
+export const getsNowhere = (from, leads, toGo, say) => leads.every(([to]) => (to === from || isDead(to) || taken(from, to, say).length > 0 || (isFlux(from) && wantedOn(to, say) <= wantedOn(from, say))) && weightLeft(to) >= toGo * (1 - AS_GOOD));
 
 // ---- Telling items apart. Two items that need different moves must never fit the same row, so a row says as little as it can
 // get away with: first only how much junk there is, then what is fractured, then what is blocked, then the exact counts.
@@ -192,11 +194,21 @@ export function apart(states, rivals, all = rivals) {
   return split(states, 'blocked');
 }
 
-/** When to use Abyssal Echoes: `Infinity` if any offer without a wanted modifier goes back, else the cost to go that is too much. */
-const echoes = (g) => (g.rerollAbove === undefined ? undefined : g.worstKept > g.rerollAbove ? Infinity : g.rerollAbove);
+/**
+ * When to use Abyssal Echoes: `Infinity` if every offer without a wanted modifier (`plain`) goes back, else the cost to go that is too much. `bar` is the engine's, which has the time in it where that
+ * counts. Then it's said halfway between the dearest of them it keeps and the cheapest it doesn't, or at the first where a dear one it keeps is quicker.
+ */
+function echoes(bar, plain) {
+  if (bar === undefined) return undefined;
+  const [kept, back] = [true, false].map((is) => plain.filter((n) => (weightLeft(n) <= bar) === is).map((n) => n.expectedCost));
+  if (!kept.length) return Infinity;
+  if (plain.every((n) => n.weight === undefined)) return bar;
+  const [dearest, next] = [kept.reduce((a, b) => Math.max(a, b)), back.reduce((a, b) => Math.min(a, b), Infinity)]; // a row can have too many to spread
+  return next > dearest && next < Infinity ? (dearest + next) / 2 : dearest;
+}
 /** The same for one item: `leads` is where its move can leave it. */
-export const echoesOf = (n, leads, say) => echoes({ rerollAbove: n.rerollAbove && Math.min(...Object.values(n.rerollAbove)), worstKept: Math.min(...leads.filter(([to]) => !to.isGoal && !hasGain(n, to, say)).map(([to]) => to.expectedCost)) });
-const hasGain = (from, to, say) => gains(from, to, say, '').length > 0;
+export const echoesOf = (n, leads, say) => echoes(n.rerollAbove && Math.min(...Object.values(n.rerollAbove)), leads.filter(([to]) => !to.isGoal && !hasGain(n, to, say)).map(([to]) => to));
+export const hasGain = (from, to, say) => gains(from, to, say, '').length > 0;
 
 /** Everything a row says about a set of states: how often they come up, what they cost and what comes of them. */
 function sumUp({ states, junk, blocked, unblocked, clearing }, { out, white, say, act }) {
@@ -204,7 +216,7 @@ function sumUp({ states, junk, blocked, unblocked, clearing }, { out, white, say
   const uses = usesOf(states);
   const brings = new Set(states.flatMap(({ n }) => out.get(n.key).flatMap(([to]) => nearer(n, to, say))));
   const either = say.anyOf([...say.madeByFlux, ...say.standIns, ...(say.hybrid ? [say.hybrid] : [])].map((r) => r.label).filter((label) => brings.has(label)));
-  const g = { cost: 0, lose: 0, gone: new Map(), lands: new Map(), next: new Map(), worstKept: Infinity, rerollAbove: undefined };
+  const g = { cost: 0, lose: 0, gone: new Map(), lands: new Map(), next: new Map(), plain: [], rerollAbove: undefined };
   for (const { n, visits } of states) {
     g.cost += isOver(n) ? 0 : visits * n.actionCost; // new bases are added up by themselves
     if (n.rerollAbove) g.rerollAbove = Math.min(g.rerollAbove ?? Infinity, ...Object.values(n.rerollAbove));
@@ -213,7 +225,7 @@ function sumUp({ states, junk, blocked, unblocked, clearing }, { out, white, say
       if (got.length) tally(g.lands, got.join(' and '), visits * prob);
       else {
         tally(g.next, to.key === white || isOver(to) ? 'start over on a new base' : to === n || act(to) === action ? 'same again' : act(to), visits * prob);
-        g.worstKept = Math.min(g.worstKept, to.expectedCost);
+        if (n.rerollAbove) g.plain.push(to);
       }
       const gone = isOver(to) || to.key === white ? [] : taken(n, to, say);
       if (gone.length) g.lose += visits * prob;
@@ -222,7 +234,7 @@ function sumUp({ states, junk, blocked, unblocked, clearing }, { out, white, say
   }
   return {
     onHybrid: states.every(({ n }) => isFlux(n) && hybrids(n, say).length > 0 && plainly(n, say) === 0 && !n.present.some((m) => find(say.madeByFlux, m))), // so the tier of an element doesn't come into it
-    rarity: first.rarity, closed: closedWords(first), have, junk, clearing, blocked, unblocked, action, keepsOne: first.keepsOne === true, echoes: echoes(g), uses, cost: g.cost, lose: g.lose / uses, gone: ranked(g.gone, uses),
+    rarity: first.rarity, closed: closedWords(first), have, junk, clearing, blocked, unblocked, action, keepsOne: first.keepsOne === true, echoes: echoes(g.rerollAbove, g.plain), uses, cost: g.cost, lose: g.lose / uses, gone: ranked(g.gone, uses),
     lands: ranked(g.lands, uses), next: ranked(g.next, uses),
   };
 }
@@ -232,7 +244,7 @@ export function mapOf(graph, say) {
   const nodes = new Map(graph.nodes.map((n) => [n.key, n]));
   const out = new Map(graph.nodes.map((n) => [n.key, []]));
   for (const e of graph.edges) out.get(e.from).push([nodes.get(e.to), e.prob]);
-  return { nodes, out, say, either: eitherWay(graph.nodes), act: (n) => (n.action ? say.action(n.action, out.get(n.key).flatMap(([to]) => added(n, to))) : undefined) };
+  return { nodes, out, say, either: eitherWay(graph.nodes), act: (n) => (n.action ? say.action(n.action, out.get(n.key).flatMap(([to]) => added(n, to)), n.charged) : undefined) };
 }
 
 /** What can be said of an item in each of these `[node, visits]`: what it has that's wanted, its junk, and the plan's move for it. */

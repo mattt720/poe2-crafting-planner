@@ -53,6 +53,7 @@ export const bar = ({ save, reset, undo }, send) => [el('span', { class: 'bar' }
 const anewButton = (send, kind = 'plain old') => el('button', { type: 'button', class: kind, tip: "At today's prices. It takes as long as the first time.", side: 'up', on: { click: () => send('anew') } }, 'Work it out again');
 
 // ---- Craft
+const TIMES = [['cheapest', 'Cheapest', 'Every base it takes, for crafting to sell.'], ['quicker', 'Quicker', 'Pays a little more where that saves time.\nAt most 1% of the cost for every 3% of the time.\nIt makes two plans, so the answer takes twice as long.', 'r'], ['few', 'Few bases', 'Usually fewer bases, often for a lot more.\nNot a surer craft: the luck moves from the base to the item.\nIt makes two plans, so the answer takes twice as long.', 'r']];
 const BUDGET = 'The most you want to spend, bad luck included.\n80% of crafts finish under it.';
 const LEVEL = 'The item level of the bases you use.\nOn a lower one the best tiers can\'t roll, and the sliders follow.';
 /** The item levels where a white base is as good or better, which looks for one. */
@@ -77,8 +78,9 @@ export function craftPage({ craft }, tools) {
       row('White base', ['What one clean base costs you.', isOld && baseAge.says].filter(Boolean).join('\n'), priceBox('base', paid, { asking: item && (isOld || !(field.of('base', base) > 0)), label: 'White base', live: true, enter: priced }, tools)),
       needs.map((name) => row(name, "The plan needs this and there's no price for it right now.", el('label', { class: 'box asking' }, field(`price ${name}`, { label: `${name} in chaos`, live: true, enter: priced }), orb('chaos')))),
       row('Dead fractures', "A fractured affix you didn't want, stuck on the item for good. Often cheaper.", el('div', { class: 'half' }, picks(settings.dead, [['ok', 'OK', 'Fine. Take the cheapest route.'], ['no', 'No', 'Never. The item has to be clean.']], (dead) => send('settings', { dead })))),
+      row('Your time', 'What it\'s worth, on top of what it costs.', picks(settings.time, TIMES, (time) => send('settings', { time }), 'snug')),
       row('Speed', 'How long the planner thinks.', picks(settings.speed, [['quick', 'Quick', `Steps and cost only.\nAbout 30 seconds for 4 affixes, minutes for 6.${each}`], ['normal', 'Normal', `Adds how far off the cost could be.\n1 to 2 minutes for 4 affixes.${each}`, 'r'], ['full', 'Full', 'Tries every guess, with no time limit.\nMany minutes for 5 or 6 affixes.', 'r']], (speed) => send('settings', { speed }))),
-      el('button', { type: 'button', class: 'main', disabled: !ready, tip: ready ? (isExact ? 'Works out the cheapest way to make it.' : 'Prices this item and the lesser versions of it.') : item ? 'Fill in the prices first.' : 'Paste an item first.', side: 'up', on: { click: priced } }, 'Craft'),
+      el('button', { type: 'button', class: 'main', disabled: !ready, tip: ready ? (isExact ? `Works out the ${settings.time === 'cheapest' ? 'cheapest' : 'best'} way to make it.` : 'Prices this item and the lesser versions of it.') : item ? 'Fill in the prices first.' : 'Paste an item first.', side: 'up', on: { click: priced } }, 'Craft'),
       item && el('button', { type: 'button', class: 'plain', tip: 'Skips the plan for a new one.\nPaste the one you have next, and it finds the way on from there.', side: 'up', on: { click: () => send('halfway', { base: priceBox.of('base', paid, tools) }) } }, "I've already started one")))];
 }
 
@@ -87,11 +89,13 @@ const figure = (name, tip, ...rest) => el('li', { tip }, el('span', {}, name), .
 /** What one makes: in amber where a price it rests on is old. */
 export const makes = ({ bound, old, ...sum }) => [bound && el('small', { class: 'dim' }, bound), money(sum, old ? 'amber' : sum.sign === '+' ? 'gain' : 'loss')];
 export const SELLS = (typed) => `What you get for one. Only you know that.${typed ? `\n${typed.says}` : ''}`;
-function figures({ avg, most, bound, tip, marks, dead, of, sells, sellsIn, typed, profit }, tools) {
+function figures({ avg, most, bound, tip, marks, bases, takes, dead, of, sells, sellsIn, typed, profit }, tools) {
   const keep = (div) => tools.send('sells', { of, div }); // the page may be on another version by then
   return el('ul', { class: 'figures' },
     figure('Avg', tip, bound && el('span', { class: 'dim' }, bound), money(avg), marks.length > 0 && el('span', { class: 'mark', tabindex: 0, tip: marks.join('\n\n'), side: 'wide' }, warning())),
     figure('80% of crafts', '4 in 5 crafts finish under this.\nThe rest cost more.', el('span', { class: 'dim' }, 'under'), money(most)),
+    bases && figure('Bases', bases.tip, el('span', {}, bases.n)),
+    takes && figure('Time', takes.tip, el('span', { class: 'dim' }, 'about'), el('span', {}, takes.says)),
     dead && figure('Dead fracture', 'How many finished ones have a fractured affix you didn\'t want, stuck for good.\nTo never get one, pick No under Dead fractures.', el('span', {}, dead)),
     figure('Sells', SELLS(typed), priceBox(`sells ${of}`, { n: sells, unit: sellsIn }, { old: typed?.old, label: 'Sells for,', atOnce: true, enter: keep, leave: keep }, tools)),
     profit && figure('Profit', 'What it sells for, less the average cost.', makes(profit)));
@@ -123,13 +127,16 @@ function materials({ materials: { rows, seldom = [], total }, unpriced, own = []
 const ROUGH = '\nThe bar is rough. It goes by how much of the work is done, not by time.';
 const working = (place, { since, far }, stop, tip = 'How long it has been working on it.', back = 'Stops, and goes back to your item.') => el('div', { class: 'stack' }, el('div', { tip: `${tip}${ROUGH}` }, clock(since), farBar(place, far)), el('button', { type: 'button', class: 'plain', tip: back, on: { click: stop } }, 'Stop'));
 
-/** The versions side by side, and what the next one down loses and the next one up gains. */
+/** The version on the page at each time setting, side by side. */
+const timesOf = (times, send) => el('div', { class: 'picks wide times', role: 'group', 'aria-label': 'Time' }, times.map(({ time, name, on, avg, takes, bases, isTiming, amber, tip }, i) => el('button', { type: 'button', 'aria-pressed': String(on), class: amber ? 'amber' : undefined, tip, side: i > 1 ? 'up r' : 'up', on: { click: () => send('time', { time }) } },
+  el('small', {}, name), avg ? [money(avg), el('small', {}, [takes, bases].filter(Boolean).join(' · '))] : el('small', { class: 'dim' }, isTiming ? '…' : amber ? 'No answer' : 'Not yet'))));
 const tabsOf = (tabs, send) => el('div', { class: 'picks wide tabs', role: 'group', 'aria-label': 'Versions by average cost' }, tabs.map(({ key, on, avg, tip }, i) => el('button', { type: 'button', 'aria-pressed': String(on), tip, side: i > 2 ? 'r' : undefined, on: { click: () => send('version', { key }) } }, money(avg))));
 const stepOf = (step, tip, send) => step && el('li', {}, el('button', { type: 'button', class: 'by', tip, on: { click: () => send('version', { key: step.key }) } }, money(step.by), el('span', { class: 'dim', 'aria-hidden': 'true' }, '='), el('span', {}, step.lines.map((l) => el('span', { class: l.good ? 'gain' : 'loss', 'data-line': '1' }, l.text)))));
+/** The versions side by side, and what the next one down loses and the next one up gains. */
 const stepsOf = ({ tabs, down, up }, send) => [tabs.length > 1 && tabsOf(tabs, send), (down || up) && el('ul', { class: 'bys' }, stepOf(down, 'Spend less, lose this. Click to switch.', send), stepOf(up, 'Spend more, gain this. Click to switch.', send))];
 /** While there's something to show already: how long it's been at the rest. */
-const STILL = { odds: "Trying what it costs if the odds are off. That goes on hover over Avg.\nYou don't have to wait for it.", steps: 'Working out its steps. It starts by itself.' };
-const still = ({ since, far, weighing, looking }, send) => since && el('div', { class: 'coming', tip: `${STILL[weighing] ?? (looking ? 'Pricing more versions, so the pick can still change.\nClick a tab to stay on it.' : "Pricing more versions. You don't have to wait for them.")}${ROUGH}`, side: 'up' }, clock(since), (looking || weighing === 'steps') && el('span', { class: 'dim' }, looking ? 'Best so far' : 'Getting the steps'), el('button', { type: 'button', class: 'plain', 'data-short': '1', side: 'up', tip: 'Stops, and keeps what there is so far.', on: { click: () => send('stop') } }, 'Stop'), farBar('versions', far));
+const STILL = { time: "Working it out at your time setting. It takes its place here when it's done.", odds: "Trying what it costs if the odds are off. That goes on hover over Avg.\nYou don't have to wait for it.", steps: 'Working out its steps. It starts by itself.' };
+const still = ({ since, far, weighing, timing, looking }, send) => since && el('div', { class: 'coming', tip: `${STILL[weighing] ?? (looking ? 'Pricing more versions, so the pick can still change.\nClick a tab to stay on it.' : "Pricing more versions. You don't have to wait for them.")}${ROUGH}`, side: 'up' }, clock(since), (looking || ['steps', 'time'].includes(weighing)) && el('span', { class: 'dim' }, weighing === 'steps' ? 'Getting the steps' : timing ?? 'Best so far'), el('button', { type: 'button', class: 'plain', 'data-short': '1', side: 'up', tip: 'Stops, and keeps what there is so far.', on: { click: () => send('stop') } }, 'Stop'), farBar('versions', far));
 
 /** What a saved craft came to, where its plan can't be trusted any more. */
 const pastFigures = ({ avg, bound, day }) => el('ul', { class: 'figures' }, figure('Avg', `What it came to by the prices of ${day}.\nIts plan is from another planner or league, or was never finished.`, bound && el('span', { class: 'dim' }, bound), money(avg, 'amber'), el('span', { class: 'dim' }, day)));
@@ -137,12 +144,12 @@ const goOn = (id, send) => el('button', { type: 'button', class: 'plain', tip: '
 
 export function versionsPage({ versions, craft }, tools) {
   const { send } = tools;
-  const { since, error, avg, tabs, over, rest, old, past, begun } = versions;
+  const { since, error, avg, tabs, times, over, rest, old, past, begun } = versions;
   const [picker, steps] = tabs ? stepsOf(versions, send) : [];
   const change = el('button', { type: 'button', class: 'plain push', tip: 'Back to your item and settings.', side: 'up', on: { click: () => send('see', { view: 'craft' }) } }, 'Change');
   return [title('Versions'), el('div', { class: 'columns' },
     el('div', { class: 'stack tight', 'data-wide': '1' }, itemBox(avg ? versions : versions.item ?? craft.item), change),
-    el('div', { class: 'stack', 'data-wide': '1' }, !avg && since && working('versions', versions, () => send('stop')), wrong(error), past && [past.avg && pastFigures(past), begun && goOn(begun, send), anewButton(send, 'main push')], avg && [picker, over && el('div', { class: 'amber', tip: over }, 'Over budget'), figures(versions, tools), steps, rest && el('div', { class: rest.amber ? 'amber' : 'dim', tip: rest.tip }, rest.text), still(versions, send), old && !since && anewButton(send), begun && goOn(begun, send), buyButton(versions, send), el('button', { type: 'button', class: 'main push', tip: 'Start this, one move at a time.', side: 'up', on: { click: () => send('start') } }, 'Craft')]),
+    el('div', { class: 'stack', 'data-wide': '1' }, !avg && since && working('versions', versions, () => send('stop')), wrong(error), past && [past.avg && pastFigures(past), begun && goOn(begun, send), anewButton(send, 'main push')], avg && [picker, over && el('div', { class: 'amber', tip: over }, 'Over budget'), figures(versions, tools), times && timesOf(times, send), steps, rest && el('div', { class: rest.amber ? 'amber' : 'dim', tip: rest.tip }, rest.text), still(versions, send), old && !since && anewButton(send), begun && goOn(begun, send), buyButton(versions, send), el('button', { type: 'button', class: 'main push', tip: 'Start this, one move at a time.', side: 'up', on: { click: () => send('start') } }, 'Craft')]),
     avg && el('div', { 'data-wide': '1' }, materials(versions, craft, tools)))];
 }
 
@@ -187,7 +194,7 @@ function sums({ toGo, finished, spent, spentDiv, atLeast, profit }, { send, fiel
   const shown = local.get('spending') ? el('label', { class: 'box' }, field('spent', { value: Number(spentDiv.toFixed(2)), label: 'Spent, in div', enter: save, leave: save, drop: () => local.set('spending', false), focus: true }), orb('divine'))
     : el('button', { type: 'button', class: 'edit', on: { click: () => local.set('spending', true) } }, atLeast && el('span', { class: 'dim' }, 'at least '), money(spent));
   return el('div', { class: 'sums' }, sum('Spent', `What this item has cost you so far, base included.${atLeast ? "\nThere's something you didn't count." : ''}\nClick to put it right.`, shown),
-    toGo && sum('To go', 'What it still takes to finish, on average.', money(toGo)), profit && sum('Profit', 'What it sold for, less what you spent.', money(profit, profit.sign === '−' ? 'loss' : 'gain')));
+    toGo && sum('To go', `What it still takes to finish, on average.${toGo.takes ? `\nAbout ${toGo.takes}, at ${toGo.at}.` : ''}`, money(toGo)), profit && sum('Profit', 'What it sold for, less what you spent.', money(profit, profit.sign === '−' ? 'loss' : 'gain')));
 }
 /** The way to the Vaal Orb page, from wherever an item is finished. */
 const vaalButton = (page, send) => el('button', { type: 'button', class: 'plain', 'data-short': '1', tip: 'What one could do to it, and whether it pays.', on: { click: () => send('vaal', { page }) } }, 'Vaal Orb');
@@ -218,25 +225,25 @@ export function movePage({ move }, tools) {
 }
 
 // ---- Continue
-const HEADS = [['Route', 'The next move. Click one to see what can come of it.'], ['Next hit', 'Chance that using the next move once lands an affix you\'re missing, or a resistance a Flux makes into it.\nEmpty for one that only clears the way.'], ['Avg', 'Average cost from here, and how much more than the cheapest.'], ['80% under', '4 in 5 finish under this.']];
-/** What can come of a route's first move, and what's next after each. */
-const landings = ({ results, repeats }) => results.map((r) => el('div', { class: 'step', tip: `${repeats ? `Do it again until one of these happens, about ${repeats} times.\n` : ''}How often this lands${r.finished ? '. Then it\'s finished.' : ', and the move after it.'}` }, el('span', {}, r.chance),
+const HEADS = [['Route', 'The next move. Click one to see what can come of it.'], ['Next hit', 'Chance that using the next move once lands an affix you\'re missing, or a resistance a Flux makes into it.\nEmpty for one that only clears the way.'], ['Avg', 'Average cost from here, and how much more than the first.'], ['80% under', '4 in 5 finish under this.']];
+/** What can come of a route's first move, and what's next after each. One where that hangs on what else is on it pastes. */
+const landings = ({ results, repeats }, paste) => results.map((r) => el(r.vague ? 'button' : 'div', { ...(r.vague && { type: 'button', on: { click: paste } }), class: 'step', tip: `${repeats ? `Do it again until one of these happens, about ${repeats} times.\n` : ''}How often this lands${r.finished ? '. Then it\'s finished.' : r.vague ? `. What's next hangs on what else is on it.\n${PASTE}` : ', and the move after it.'}` }, el('span', {}, r.chance),
   el('span', { class: 'words' }, r.brings.map((b, i) => [i ? ', ' : '', el('span', { class: colourOf(b), tip: b.tip }, b.text)]), r.tell && el('small', { tip: r.about }, r.tell)), stepNext(r.finished ? undefined : r.next)));
 
 /** One way on: a line, and under the one that's open its steps and the button. */
-function way({ card: now, hit, avg, most, more, bound, marks, note, fresh, tip }, at, isOpen, send) {
+function way({ card: now, hit, avg, most, more, bound, marks, note, fresh, tip }, at, isOpen, { send, paste }) {
   const name = fresh ? { name: 'New base', icons: ['base'] } : now;
   const amber = marks.length > 0 && el('span', { class: 'mark', tabindex: 0, tip: marks.join('\n\n'), side: 'r wide' }, warning());
   return el('div', { class: isOpen ? 'way open' : 'way' },
     el('button', { type: 'button', class: 'route', tip, 'aria-expanded': String(isOpen), on: { click: () => send('route', { route: at }) } }, el('span', { class: 'name' }, moveLine(name, name.icons.length > 2 ? 28 : 36, note)), el('span', { class: 'money' }, !fresh && hit),
-      el('span', { class: 'money' }, bound && el('small', { class: 'dim' }, bound), more && el('small', { class: 'loss' }, `+${more.n}`), amber, money(avg)), money(most, 'dim')),
-    isOpen && el('div', { class: 'steps' }, !fresh && landings(now),
+      el('span', { class: 'money' }, bound && el('small', { class: 'dim' }, bound), more && el('small', { class: more.sign === '−' ? 'gain' : 'loss' }, `${more.sign}${more.n}`), amber, money(avg)), money(most, 'dim')),
+    isOpen && el('div', { class: 'steps' }, !fresh && landings(now, paste),
       el('button', { type: 'button', class: 'main', tip: fresh ? 'Start from a new white base.' : 'Start from the item you pasted.', side: 'up', on: { click: () => send('resume') } }, 'Craft')));
 }
 
-function routes({ ways, open, finished }, send) {
+function routes({ ways, open, finished }, { send, paste }) {
   if (finished) return el('div', { class: 'stack' }, el('h2', { class: 'finished', tip: 'That item already has everything on it.' }, 'Finished'), vaalButton('continue', send));
-  return el('div', { class: 'stack tight' }, el('div', { class: 'route heads' }, HEADS.map(([name, tip], i) => el('span', { tip, side: i > 1 && 'r' }, name))), ways.map((w, i) => way(w, i, i === open, send)));
+  return el('div', { class: 'stack tight' }, el('div', { class: 'route heads' }, HEADS.map(([name, tip], i) => el('span', { tip, side: i > 1 && 'r' }, name))), ways.map((w, i) => way(w, i, i === open, { send, paste })));
 }
 
 /** A price his saved craft goes by. Enter plans again with it. */
@@ -250,7 +257,7 @@ const priceRow = ({ name, price, unit, old, tip, isAsked }, tools) => {
 
 /** What it's working for: the page that will have the answer. */
 export function workingFor({ versions, move, resume }) {
-  if (versions?.since && (!versions.avg || versions.looking || versions.weighing === 'steps')) return 'versions';
+  if (versions?.since && (!versions.avg || versions.looking || ['steps', 'time'].includes(versions.weighing))) return 'versions';
   return move?.since ? 'move' : resume.since ? 'resume' : undefined;
 }
 /** What the taskbar says once that's done. */
@@ -274,7 +281,7 @@ export function continuePage({ resume }, tools) {
       item && prices.map((p) => priceRow(p, tools)), needs.map((name) => priceRow({ name, unit: name === 'base' ? undefined : 'chaos', old: true, isAsked: true, tip: name === 'base' ? 'What one clean base costs you.' : "The plan needs this and there's no price for it right now." }, tools)),
       item && found?.unpriced?.map((name) => priceRow({ name, unit: 'chaos', tip: "Left out, because it has no price right now. Type one and it's planned again." }, tools)),
       item && el('button', { type: 'button', class: 'plain', tip: `${PASTE}\nIt takes the place of this one.`, side: 'up', on: { click: paste } }, 'Paste another')),
-    (since || found) && el('div', { 'data-wide': '3' }, since ? working('resume', resume, () => send('clear')) : routes(found, send)))];
+    (since || found) && el('div', { 'data-wide': '3' }, since ? working('resume', resume, () => send('clear')) : routes(found, { send, paste })))];
 }
 
 // ---- Saved

@@ -7,11 +7,13 @@ import * as E from './engine/engine.mjs';
 
 import { fluxTable, fluxesFor, rollsAs } from './fluxes.mjs';
 import { handOf, isAt, isOneMove } from './moves.mjs';
+import { isTimed, paced, weightOf, wholeOf, withTime } from './pace.mjs';
 import { itemsWith, planned, stagesOf } from './stages.mjs';
 import { packPlan, unpackPlan } from './packed.mjs';
-import { playedEightyOf, playedThrough, takesOn } from './plays.mjs';
+import { namedIn, playedEightyOf, playedThrough, takesOn } from './plays.mjs';
+import { nameListings, priceAt } from './prices.mjs';
 import { inRuns, pacedFor, percents, together } from './progress.mjs';
-import { atTheEnd, getsNowhere, hasLockedJunk, isOver, mapOf, rowsOf } from './rows.mjs';
+import { atTheEnd, getsNowhere, hasLockedJunk, isOver, mapOf, rowsOf, weightLeft } from './rows.mjs';
 import { inTurn } from './turns.mjs';
 
 const UNSET = { ...E.RULES };
@@ -276,29 +278,30 @@ function placeOf(engine, ask, plan, white, { craft, held, startCost, switches, b
 
 const OTHERS = 2; // other ways on from his item, beside the cheapest
 const OTHER_DEAR = 3; // one that costs more than this many times the cheapest isn't a choice
+export const isTooDear = (start, ours) => weightLeft(start) > weightLeft(ours) * OTHER_DEAR;
 
 /**
  * The best move of each other kind than the plan's on the item he holds, the cheapest first, as the `route` that starts with it, its own `start`, its `move`
- * in words and what it costs `more`. Not one the game would refuse, nor one that gets him nowhere, like a Flux that makes one resistance he wants of another.
+ * in words and what it costs `more`, which is less than nothing for one that's only slower, and how many more `seconds` it takes. Not one the game would refuse, nor one that gets him nowhere, like a Flux that makes one resistance he wants of another.
  */
 function* rivalsOf({ graph, key }, routeOf, { say, insteadOf }) {
-  const { expectedCost } = graph.nodes.find((n) => n.key === key);
+  const ours = graph.nodes.find((n) => n.key === key);
   for (let i = 0; ; i++) {
     const route = routeOf(i);
     const start = route?.nodes.find((n) => n.key === key);
     if (!start) return;
     const { act, out } = mapOf(route, say);
     const move = act(start);
-    if (!insteadOf(move) && (isOver(start) || !getsNowhere(start, out.get(key), expectedCost, say))) yield { route, start, move, more: start.expectedCost - expectedCost };
+    if (!insteadOf(move) && (isOver(start) || !getsNowhere(start, out.get(key), weightLeft(ours), say))) yield { route, start, move, more: start.expectedCost - ours.expectedCost, seconds: start.secondsToGo - ours.secondsToGo, bases: start.basesToGo - ours.basesToGo };
   }
 }
 
 /**
  * The other ways on from the item he holds: the best that start with another kind of move and go on as the plan does, and a new white base. Where the game
  * would refuse the plan's own move on this item, and no like one does its job, they're all there is (`refused`). Each is
- * `{ at, cost, eighty, rows }`, `at` being its own first state in the `graph` that comes back with them, so that he can take it. That state's `was` is what's left to pay without it. `rivals` are the engine's own, one after another.
+ * `{ at, cost, seconds, bases, eighty, rows }`, `at` being its own first state in the `graph` that comes back with them, so that he can take it. That state's `was` is what's left to pay without it. `rivals` are the engine's own, one after another.
  */
-function othersOf({ graph, key, cost }, rivals, { white, fresh, say, insteadOf }) {
+function othersOf({ graph, key }, rivals, { white, fresh, say, insteadOf }) {
   const known = new Set(graph.nodes.map((n) => n.key));
   const ours = graph.nodes.find((n) => n.key === key);
   const swap = insteadOf(mapOf(graph, say).act(ours));
@@ -306,7 +309,7 @@ function othersOf({ graph, key, cost }, rivals, { white, fresh, say, insteadOf }
   const found = [];
   let whole = graph;
   for (const { route, start, move } of rivals) {
-    if (found.length === most || start.expectedCost > cost * OTHER_DEAR) break;
+    if (found.length === most || isTooDear(start, ours)) break;
     const at = `other ${move}`; // by its move, so that at other prices it's still the one he took
     if (isOver(start) || (swap?.clears && move.startsWith(swap.use)) || known.has(at)) continue; // that's the new base, or the cheapest again
     known.add(at);
@@ -317,10 +320,10 @@ function othersOf({ graph, key, cost }, rivals, { white, fresh, say, insteadOf }
       nodes: [...whole.nodes, ...extra, { ...start, key: at, isStart: false, was: ours.expectedCost }],
       edges: [...whole.edges, ...route.edges.flatMap((e) => (e.from === key ? [{ ...e, from: at }] : from.has(e.from) ? [e] : []))],
     };
-    found.push({ at, cost: start.expectedCost });
+    found.push({ at, cost: start.expectedCost, seconds: start.secondsToGo, bases: start.basesToGo });
   }
   const others = found.map((o) => ({ ...o, eighty: playedThrough(whole, o.at).eighty, rows: rowsOf(whole, visitsOf(whole, o.at, white), white, say) }));
-  const clean = { at: 'white', fresh: true, cost: fresh + graph.nodes.find((n) => n.key === white).expectedCost, eighty: fresh + playedThrough(graph, white).eighty, rows: [] };
+  const clean = { at: 'white', fresh: true, ...wholeOf(graph.nodes.find((n) => n.key === white), fresh), eighty: fresh + playedThrough(graph, white).eighty, rows: [] };
   return { graph: whole, others: isOver(ours) ? others : [...others, clean], refused: most > OTHERS && others.length > 0 };
 }
 
@@ -364,13 +367,14 @@ function wordsFor(craft, data, fluxes, standIns = []) {
     const mine = same.find((w) => w.mod.type === type) ?? same[0];
     return mine ? `${mine.label}${same.length > 1 && type ? ` (${type})` : ''}` : standIn(data, craft.baseId, text);
   };
-  /** The engine only says "Perfect Essence". The modifier it lands says which one, if the craft wants several. */
-  const essence = (lands) => {
+  /** The engine only says "Perfect Essence". The modifier it lands says which one, if the craft wants several, and what was `charged` where any of them would do. */
+  const essence = (lands, charged) => {
     const all = craft.essences;
     const mine = all.filter((e) => lands.some((m) => m.text === data.mods.get(e.modId).text));
-    return [...new Set((mine.length ? mine : all).map((e) => e.name))].join(' or ');
+    const any = [...new Set((mine.length ? mine : all).map((e) => e.name))];
+    return any.includes(charged) ? charged : any.join(OR);
   };
-  const action = (label, lands) => E.orbText(label).replaceAll('’', "'").replace(/(Preserved|Ancient) bone/, `$1 ${bone}`).replace(/^Perfect Essence(?= |$)/, (as) => essence(lands) || as);
+  const action = (label, lands, charged) => E.orbText(label).replaceAll('’', "'").replace(/(Preserved|Ancient) bone/, `$1 ${bone}`).replace(/^Perfect Essence(?= |$)/, (as) => essence(lands, charged) || as);
   const named = (id, tier) => ({ text: data.mods.get(id).text, label: modLabel(data.mods.get(id), tier) });
   const [plain, both] = [false, true].map((is) => standIns.filter((s) => Boolean(s.hybrid) === is).map((s) => named(s.modId, s.tierDisplay)));
   const hybrid = both.length > 0 && { text: both.map((s) => s.text).join(OR), label: anyOf(both.map((s) => s.label.replace(/(\w+) and Chaos/, '"$1_and_Chaos"'))).replaceAll('_', ' '), makes: data.mods.get(`${rollsAs(craft.baseId)}/ChaosResistance`).text }; // the engine gives them one place
@@ -417,10 +421,11 @@ function setRules({ craft, switches, doubt }, fluxes, data) {
  * of its own. `reach` does the same for states by their `keys`, as an earlier plan for the same craft had them, and gives the `map` they're all on. `job` is what it was solved with. Only one can be open at a time where nothing else is solved, because the engine keeps its rules in one place.
  */
 export function openPlan(job, { graph, at, white, standIns, clearing, plan, own }) {
-  const { craft, startCost } = job;
+  const { craft } = job;
   const fluxes = fluxesOf(job);
   const data = dataFor(job, fluxes);
   const say = wordsFor(craft, data, fluxes, standIns);
+  const timed = timedBy(job, { white, say, data });
   const walk = (some, key) => ({ map: mapOf(some, say), at: key });
   const has = new Set(graph.nodes.map((n) => n.key));
   let whole = graph;
@@ -430,7 +435,7 @@ export function openPlan(job, { graph, at, white, standIns, clearing, plan, own 
     if (has.has(key)) return { key, grew: false };
     const route = E.routeFor({ data }, theirs, place);
     if (!route) return undefined;
-    const mine = namedApart(locked ? ownStates(route, white, startCost, locked) : route);
+    const mine = timed(namedApart(locked ? ownStates(route, white, withTime(job).startCost, locked) : route), { known: new Map(whole.nodes.map((n) => [n.key, n])) });
     whole = joined({ ...mine, nodes: mine.nodes.map((n) => ({ ...n, isStart: n.key === key })) }, whole);
     for (const n of mine.nodes) has.add(n.key);
     return { key, grew: true };
@@ -454,7 +459,24 @@ export function openPlan(job, { graph, at, white, standIns, clearing, plan, own 
   return { ...walk(graph, at), white, limits: roomsOf(E.withRunes(data.bases.get(craft.baseId), craft.runes)), find, reach };
 }
 
-function solveWith(job, fluxes, said) {
+/** The same graph, with which essence or Alloy each state's move was `charged` for, by its price on the `sheet` the engine had. Where either of two modifiers will do it takes the cheaper one's, and only says "Perfect Essence". */
+function chargedFor(graph, { craft, sheet }, names) {
+  const all = craft.essences.map(({ modId, name }) => ({ name, price: priceAt(sheet, `essence:perfect:${modId}`) })).filter((e) => e.price !== undefined);
+  if (new Set(all.map((e) => e.name)).size < 2) return graph;
+  const priceOf = new Map([...names].map(([listing, name]) => [name, priceAt(sheet, listing)]));
+  const costing = (price) => all.find((e) => Math.abs(e.price - price) <= 1e-6 * price)?.name;
+  return { ...graph, nodes: graph.nodes.map((n) => (/^Perfect Essence(?= |$)/.test(n.action ?? '') ? { ...n, charged: costing(n.actionCost - namedIn(E.orbText(n.action), names).reduce((sum, omen) => sum + priceOf.get(omen), 0)) } : n)) };
+}
+/** What puts the time in a plan's graph, and takes it out of its costs (pace.mjs). */
+function timedBy(job, { white, say, data }) {
+  const { names } = nameListings(job.sheet, data, CURRENCY);
+  const asked = withTime(job);
+  return (graph, more) => { const told = chargedFor(graph, asked, names); return paced(told, { job, white, act: mapOf(told, say).act, names, ...more }); };
+}
+
+/** `asked` is the craft at real prices, and everything up to the finished graph is worked out on its `job` with time in them, if time counts. */
+function solveWith(asked, fluxes, said) {
+  const job = withTime(asked);
   const { craft, startCost, sheet, switches, doubt, held, detail = false, playOut = detail, steady, keep } = job;
   const data = dataFor(job, fluxes);
   const { abyssLoop } = switches;
@@ -470,19 +492,25 @@ function solveWith(job, fluxes, said) {
   if (plan.stoppedEarly) return RAN_OUT;
   if (!plan.applicable || !plan.feasible || !Number.isFinite(plan.expectedCost) || !plan.nodes?.length) return { failed: plan.reason ?? 'The engine found no way to make this.', noRoute: plan.applicable && !plan.feasible };
   // Where no Flux can be used, only what's wanted is in doubt, not what one could start from.
-  if (doubt && typeof plan.fluxes === 'string') return { ...solveWith(job, [], said), fluxes: plan.fluxes };
+  if (doubt && typeof plan.fluxes === 'string') return { ...solveWith(asked, [], said), fluxes: plan.fluxes };
 
   const white = plan.nodes.find((n) => n.isStart).key;
   const at = held ? placeOf(engine, ask, plan, white, job, playing, () => (isFractured(held) || !playing.playOut ? plan : fromWhite(ANOTHER_TRY)).replay, far) : { graph: plan, key: white, cost: plan.expectedCost, bound: plan.bound, rests: [plan], replay: plan.replay };
   if (at.failed) return at;
-  const graph = namedApart(at.graph);
+  const standIns = at.rests.map((p) => p.fluxes?.standIns).find(Boolean);
+  const say = wordsFor(craft, data, fluxes, standIns);
+  const isCounted = isTimed(asked);
+  const timed = (detail || isCounted) && timedBy(asked, { white, say, data });
+  const graph = timed ? timed(namedApart(at.graph)) : at.graph;
+  const [root, start] = [at.key, white].map((key) => graph.nodes.find((n) => n.key === key));
+  const cost = at.cost - (isCounted && !root.isGoal ? root.weight - root.expectedCost : 0);
   const any = (test) => at.rests.some(test);
   const plays = (move) => any((p) => p.nodes.some((n) => move.test(n.action)));
   const assumes = { bones: any((p) => ['desecration', 'both'].includes(p.assumedFrom)), runes: any((p) => ['rune-pool', 'both'].includes(p.assumedFrom)), catalysts: any((p) => p.catalysed), vial: plays(/^Bloodvial/), flux: plays(/ Flux$/), hybrids: any((p) => p.nodes.some((n) => n.action === 'Void Flux' && isHybrid(n.desecratedObstacle))) };
   const cut = at.bound !== 'exact' || any((p) => p.twinsUntried);
-  const result = { cost: at.cost, bound: cut && at.bound === 'exact' ? 'upper' : at.bound, ranOut: cut, omenUntried: any((p) => p.omenUntried), withoutBones: any((p) => p.withoutBones), assumes, drop: at.drop, stuck: at.stuck, fluxes: ['unsafe', 'no-room'].find((why) => any((p) => p.fluxes === why)) ?? (new Set(fluxes.map((f) => f.start)).size > 1 ? 'strict' : undefined) };
+  const result = { cost, ...(isCounted && { weight: at.cost }), ...(detail && { seconds: root.isGoal ? 0 : root.secondsToGo, whole: wholeOf(start, asked.startCost) }), bound: cut && at.bound === 'exact' ? 'upper' : at.bound, ranOut: cut, omenUntried: any((p) => p.omenUntried), withoutBones: any((p) => p.withoutBones), assumes, drop: at.drop, stuck: at.stuck, fluxes: ['unsafe', 'no-room'].find((why) => any((p) => p.fluxes === why)) ?? (new Set(fluxes.map((f) => f.start)).size > 1 ? 'strict' : undefined) };
   if (!detail) return result;
-  if (graph.nodes.find((n) => n.key === at.key).isGoal) return { ...result, finished: true };
+  if (root.isGoal) return { ...result, finished: true };
 
   const visits = visitsOf(graph, at.key, white);
   const total = graph.nodes.reduce((sum, n, i) => sum + visits[i] * (n.actionCost ?? 0), 0);
@@ -490,28 +518,35 @@ function solveWith(job, fluxes, said) {
   const adds = Math.abs(total / result.cost - 1) <= 0.01;
   if (!adds && result.ranOut) return RAN_OUT;
   if (!adds) throw new Error(`The steps add up to ${total.toFixed(0)} ex, but the engine says ${result.cost.toFixed(0)} ex. Nothing printed.`);
-  const standIns = at.rests.map((p) => p.fluxes?.standIns).find(Boolean);
-  const say = wordsFor(craft, data, fluxes, standIns);
   const category = data.bases.get(craft.baseId).category;
   const overs = graph.nodes.reduce(([n, c], x, i) => (isOver(x) ? [n + visits[i], c + visits[i] * x.actionCost] : [n, c]), [0, 0]);
   const rows = rowsOf(graph, visits, white, say);
   const now = held && rowsOf(graph, graph.nodes.map((n) => (n.key === at.key ? 1 : 0)), white, say)[0];
   const clearing = at.rests.map((p) => p.clearing).find(Boolean) ?? plan.clearing;
   const theirs = at.ownPlan ?? plan;
+  const known = new Map(graph.nodes.map((n) => [n.key, n]));
   const routeOf = (i) => {
     const route = E.routeFor(engine, theirs, at.ownPlan ? at.key.slice('held '.length) : at.key, i);
-    return route && namedApart(at.ownPlan ? ownStates(route, white, startCost, at.locked) : route);
+    return route && timed(namedApart(at.ownPlan ? ownStates(route, white, startCost, at.locked) : route), { known, anew: at.key });
   };
-  const about = { white, fresh: startCost, say, insteadOf: (action) => instead({ action }, held, clearing, data) };
+  const about = { white, fresh: asked.startCost, say, insteadOf: (action) => instead({ action }, held, clearing, data) };
   const [second] = held ? rivalsOf({ graph, key: at.key }, routeOf, about) : [];
-  const beside = keep && held && !at.drop ? othersOf({ graph, key: at.key, cost: at.cost }, rivalsOf({ graph, key: at.key }, routeOf, about), about) : { graph };
+  const beside = keep && held && !at.drop ? othersOf({ graph, key: at.key }, rivalsOf({ graph, key: at.key }, routeOf, about), about) : { graph };
   return {
-    ...result, others: beside.others, refused: beside.refused, ...(keep && { kept: { graph: beside.graph, at: at.key, white, standIns, clearing, plan, own: at.ownPlan?.routes && { plan: at.ownPlan, locked: at.locked } } }), rows, now: now && { ...now, instead: instead(now, held, clearing, data), second: second && { action: second.move, more: second.more } },
+    ...result, others: beside.others, refused: beside.refused, ...(keep && { kept: { graph: beside.graph, at: at.key, white, standIns, clearing, plan, own: at.ownPlan?.routes && { plan: at.ownPlan, locked: at.locked } } }), rows, now: now && { ...now, instead: instead(now, held, clearing, data), second: second && { action: second.move, more: second.more, seconds: second.seconds, bases: second.bases } },
     overs: { times: overs[0], cost: overs[1] }, locked: atTheEnd(graph, visits, hasLockedJunk), roomy: atTheEnd(graph, visits, (n) => Boolean(n.fractured?.room)),
-    ...playedThrough(graph, at.key, takesOn(mapOf(graph, say), sheet, data, CURRENCY)), played: at.replay?.meanCost, playedEighty: playedEightyOf(at.replay?.costPercentiles), plays: at.replay?.runs, unsure: at.replay?.stdErr,
+    ...playedThrough(graph, at.key, takesOn(mapOf(graph, say), asked.sheet, data, CURRENCY)), ...playedOf(at.replay, { cost, weight: at.cost, firsts: held ? [0, 0] : [asked.startCost, startCost] }),
     blockers: blockersOf(graph.nodes.flatMap((n) => n.fractured?.ruledOut ?? []), data, craft), keptOff: keptOff(rows, clearing, data, craft),
-    uses: held ? [] : plan.uses.map((u) => ({ listing: E.listingOf(u.key, category), count: u.count, price: u.price })),
+    uses: held ? [] : plan.uses.map((u) => ({ listing: E.listingOf(u.key, category), count: u.count, price: isCounted ? priceAt(asked.sheet, E.listingOf(u.key, category)) : u.price })),
   };
+}
+
+/** What the engine's own playing out came to. It played for time as well where that counts, and then it's scaled by what the plan costs over what it `weight`s. `firsts` is the first base, in currency and as it was weighed. */
+function playedOf(replay, { cost, weight, firsts: [first, weighed] }) {
+  if (!replay) return {};
+  const size = (cost + first) / (weight + weighed);
+  const real = (x) => (weight === cost || x === undefined ? x : (x + weighed) * size - first);
+  return { played: real(replay.meanCost), playedEighty: real(playedEightyOf(replay.costPercentiles)), plays: replay.runs, unsure: replay.stdErr * size };
 }
 
 /** What has to be on the item to rule out each of these Alloys and Essences: `[{ name, by }]`, `by` as the game's texts. */
@@ -611,9 +646,9 @@ export async function solveApart(job, signal, { follow, ...turn } = {}) {
   const solved = await Promise.all(ways.map((way) => inThread(way, signal, { ...turn, far: each?.() }))).finally(() => far?.(1));
   return cheaperOf(...solved);
 }
-/** The cheaper of one craft's two solves, the first unless the other is `clearly` so. If either was cut short, so is this, because that one could have been cheaper still. */
+/** The cheaper of one craft's two solves, the first unless the other is `clearly` so, and with time in it where that counts. If either was cut short, so is this, because that one could have been cheaper still. */
 export function cheaperOf(plan, other, clearly = 1) {
-  const best = other && !other.failed && (plan.failed || other.cost < plan.cost * clearly) ? other : plan;
+  const best = other && !other.failed && (plan.failed || weightOf(other) < weightOf(plan) * clearly) ? other : plan;
   if (!other?.ranOut && !plan.ranOut) return best;
   return { ...best, ranOut: true, ...(best.bound === 'exact' && { bound: 'upper' }) };
 }

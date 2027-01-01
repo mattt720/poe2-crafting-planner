@@ -1,5 +1,6 @@
 // What a solved craft comes to: costs, how sure they are, what it uses and leans on. answer.mjs words it, and the windows draw it, so
 // the two can't drift apart. No sentences here, and no odds worked out.
+import { nextTo, takesIn } from './pace.mjs';
 import { BASE, namedIn, takerFor } from './plays.mjs';
 import { isBigGap, priceAt } from './prices.mjs';
 import { LEANS, leansOn, waysOf } from './routes.mjs';
@@ -117,13 +118,13 @@ function materialsOf({ last, lastCost, startCost, holding }, { overs, used = [] 
 
 /**
  * The facts of an answer: what craft.mjs gives it, and everything worked out from that. Costs are in exalts, but `before`, what the plan came to at other
- * hours, is in divines. An item that's finished already has none of the costs.
+ * hours, is in divines. `takes` is how many seconds it is on average, and `beside` what it is next to the cheapest, with a time setting. An item that's finished already has none of the costs.
  */
 export function factsOf(given) {
-  const { craft, solved, rules, market, sheet, names, startCost, mine, asOf, holding, trade, version, jewel, patch, moved, costsBefore, missing, now = Date.now() } = given;
+  const { craft, solved, rules, market, sheet, names, startCost, mine, asOf, holding, trade, version, jewel, patch, moved, costsBefore, missing, cheapest, now = Date.now() } = given;
   const { plan, markRarer, fracturedFirst } = solved;
   const { client, read } = version.jewels.modifiers;
-  const about = { ...given, last: craft.last, lastCost: craft.last ? priceAt(sheet, craft.last.listing) : 0, warnings: [patch.warning, market.stale, ...moved].filter(Boolean), modifiers: jewel ? { client, dataDate: read } : version, chaos: sheet.prices.chaos, div: sheet.prices.divine };
+  const about = { ...given, cheapest: undefined, last: craft.last, lastCost: craft.last ? priceAt(sheet, craft.last.listing) : 0, warnings: [patch.warning, market.stale, ...moved].filter(Boolean), modifiers: jewel ? { client, dataDate: read } : version, chaos: sheet.prices.chaos, div: sheet.prices.divine };
   if (plan.finished) return about;
   const costs = costsOf(about);
   const { first, total, played } = costs;
@@ -138,7 +139,7 @@ export function factsOf(given) {
   const ways = waysOf(solved, first);
   const isDear = (rule) => ways.dear.some((w) => w.rule && w.id === rule.id);
   return {
-    ...about, ...costs, uses, waysOn: waysFrom(about, costs), route: routeOf(plan), bound: costOf({ ...about, first }, plan).bound,
+    ...about, ...costs, uses, waysOn: waysFrom(about, costs), route: routeOf(plan), bound: costOf({ ...about, first }, plan).bound, takes: takesIn(plan, holding), beside: cheapest && nextTo(plan, cheapest),
     before: costsBefore?.(uses, plan.overs.times + (holding ? 0 : 1)), vialSwings: vialDecides && !(markRarer.failed && markRarer.ranOut), breach, untried, worth, materials: materialsOf(about, plan, uses),
     swap: trade.swap && plan.assumes.flux && swapped > worth / 2 ? { ...trade.swap, under: swapped } : undefined, // not when a Flux is all that's left to do
     ways, ...pickRows(plan.rows, plan.cost, plan.overs.cost, holding && plan.now, craft.contempt ? (action) => action === craft.picks : isMarkMove),

@@ -4,10 +4,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { choicesFor, climb, Costed, craftOf, withAny } from './climb.mjs';
 import { cost, engineFile, readGiven, roomOn } from './craft.mjs';
 import { inTurn, liveFeeds, readFeeds } from './feeds.mjs';
-import { aboutOf, askedAgain, craftOf as craftKept, ended, figuresOf, finishedItem, fitting, hisOwn, isBegun, isClosed, isCostAsIn, isForWhite, isPlan, isUncounted, nameOf, isPlanFor, otherBase, planIn, quickly, startedOf, unless, unplanned, walksOf, withSells, worthOf } from './plans.mjs';
+import { CHEAPEST, TIMES } from './pace.mjs';
+import { aboutOf, askedAgain, asOne, atTime, craftOf as craftKept, ended, figuresOf, finishedItem, fitting, hisOwn, isBegun, isClosed, isCostAsIn, isForWhite, isPlan, isUncounted, jobAt, nameOf, onlyOn, isPlanFor, otherBase, planIn, planned, quickly, rated, startedOf, timeOf, unless, unplanned, walksOf, withSells, worthOf } from './plans.mjs';
 import { heldItem, modNamed, readItem, readTarget, readWhite } from './read.mjs';
 import { isOutdated, squeeze, stamp } from './packed.mjs';
-import { bringBack, isSame, keepPart, keepSale, partOf, putBack, remove, save, savedCrafts, saveOver, setAside } from './saves.mjs';
+import { bringBack, isSame, isSameItem, keepPart, keepSale, likest, partOf, putBack, remove, save, savedCrafts, saveOver, setAside } from './saves.mjs';
 import { Shelf } from './shelf.mjs';
 import { shownOf } from './shown.mjs';
 import { gameData, modLabel } from './solve.mjs';
@@ -29,7 +30,7 @@ const HOW = ['exact', 'close', 'value']; // 1:1, the most a budget makes, or the
 const VIEWS = ['craft', 'versions', 'move', 'materials', 'vaal', 'continue', 'market', 'saved'];
 const PLACES = ['solved', 'move', 'resume']; // where something can be solved for
 
-/** The planner behind the windows. `changed` is called whenever there's something new to draw, and `going` with how far along the answer for a page is, in percent. The check passes its own `feeds` and `costing`. */
+/** The planner behind the windows. `changed` is called whenever there's something new to draw, and `going` with how far along the answer for a page is, in percent. `time` is the time setting he starts with. The check passes its own `feeds` and `costing`. */
 export class Desk {
   #data = gameData();
   #walks = new Set(); // the plans on the desk that can be walked through
@@ -43,7 +44,7 @@ export class Desk {
   #whole = new Whole({ move: () => this.#state.move, put: (part) => this.#in('move', part), turnTo: (at, how) => this.#turnTo(at, how) });
   #state = { view: 'craft', craft: { choices: {}, locks: [], any: [], settings: { how: 'exact', speed: 'normal', dead: 'ok' }, prices: {} }, resume: { choices: {} }, deleted: [] };
 
-  constructor({ feeds = liveFeeds(), costing = cost, changed = () => {}, going = () => {}, log = console.error, market, isNew } = {}) { Object.assign(this, { feeds, costing, changed, log, isNew }); this.#far = new Followed((place, percent) => going(place === 'solved' ? 'versions' : place, percent)); this.#shelf = new Shelf(log); this.#trends = new Trends({ data: this.#data, items: engineFile('base_items.json').items, log, changed: () => this.changed(), ...market }); stamp(); }
+  constructor({ time = CHEAPEST, feeds = liveFeeds(), costing = cost, changed = () => {}, going = () => {}, log = console.error, market, isNew } = {}) { Object.assign(this, { feeds, costing, changed, log, isNew }); this.#far = new Followed((place, percent) => going(place === 'solved' ? 'versions' : place, percent)); this.#shelf = new Shelf(log); this.#trends = new Trends({ data: this.#data, items: engineFile('base_items.json').items, log, changed: () => this.changed(), ...market }); this.#state = { ...this.#state, craft: { ...this.#state.craft, settings: { ...this.#state.craft.settings, time } } }; stamp(); }
 
   /** Changes what's on the desk, and lets go of the plans nothing on it needs any more. */
   #set(part) {
@@ -94,7 +95,7 @@ export class Desk {
     sellsFor: (desk, { id, div }) => { desk.#trends.sells(desk.#saved(id), div, desk.#state.market); },
     read: (desk, { text }) => desk.#read(text, {}),
     choose: (desk, { place, ...what }) => desk.#choose(oneOf(place, ['craft', 'move', 'resume', 'vaal'], 'place'), what),
-    settings: (desk, { how, speed, dead }) => { const { settings, mine } = desk.#state.craft; const now = { how: oneOf(how ?? settings.how, HOW, 'way to ask'), speed: oneOf(speed ?? settings.speed, SPEEDS, 'speed'), dead: oneOf(dead ?? settings.dead, DEAD, 'setting') }; desk.#in('craft', { settings: now, mine: mine && { ...mine, ...(how && { how }), ...(speed && { speed }), ...(dead && { dead }) } }); },
+    settings: (desk, { how, speed, dead, time }) => { const { settings, mine } = desk.#state.craft; const now = { how: oneOf(how ?? settings.how, HOW, 'way to ask'), speed: oneOf(speed ?? settings.speed, SPEEDS, 'speed'), dead: oneOf(dead ?? settings.dead, DEAD, 'setting'), time: oneOf(time ?? settings.time, TIMES, 'time setting') }; desk.#in('craft', { settings: now, mine: mine && { ...mine, ...(how && { how }), ...(speed && { speed }), ...(dead && { dead }), ...(time && { time }) } }); },
     lock: (desk, { name }) => { const { given, locks, any } = desk.#state.craft; oneOf(name, Object.keys(given?.want ?? {}).filter((n) => !any.includes(n)), 'affix'); desk.#in('craft', { locks: locks.includes(name) ? locks.filter((n) => n !== name) : [...locks, name] }); },
     any: (desk, { name }) => desk.#leaveOpen(name),
     tier: (desk, { name, tier }) => desk.#ask((craft, modOf) => withTier(craft, oneOf(name, Object.keys(craft.given.want), 'affix'), tier, modOf)),
@@ -105,6 +106,7 @@ export class Desk {
     halfway: (desk, { base }) => desk.#halfway(base),
     reprice: (desk, { prices }) => { const { asked } = desk.#state.solved?.job ?? {}; if (!asked) throw new Error('There is no plan to change a price of yet.'); return desk.#solveOver(prices); },
     version: (desk, { key }) => desk.#version(key),
+    time: (desk, { time }) => desk.#time(oneOf(time, TIMES, 'time setting')),
     stop: (desk) => desk.#stop(),
     price: (desk, { name, price }) => desk.#price(name, price),
     start: (desk) => desk.#start(),
@@ -194,8 +196,8 @@ export class Desk {
     return { craft: () => this.#read(text, more), move: () => this.#paste(text, more), resume: () => this.#hold(text, more) }[place]();
   }
 
-  /** Solves what he pasted. Without a `base` it's the one he gave before, which stays as old as it is. `chosen` is the version he clicked the last time. */
-  async #solve(base, prices = {}, typed = this.#state.craft.budget, chosen = undefined) {
+  /** Solves what he pasted. Without a `base` it's the one he gave before, which stays as old as it is. `chosen` is the version he clicked the last time, and `clicked` the time setting. The cheapest is always first, because the others go by it. */
+  async #solve(base, prices = {}, typed = this.#state.craft.budget, chosen = undefined, clicked = undefined) {
     if (this.#state.craft.settings.how === 'close' && /c$/.test(typed)) await this.open(); // so does a budget he typed before
     const { view, solved: last, craft: { given, worst, level = given?.level, text, settings, locks, any, prices: earlier, since, base: had, baseDay, baseLevel } } = this.#state;
     if (!given) throw new Error('Paste an item first.');
@@ -207,34 +209,36 @@ export class Desk {
     const own = repriced({ prices: earlier, since }, Object.fromEntries(Object.entries(prices).map(([name, c]) => typedPrice(name, c, this.#state.names))));
     this.#in('craft', { base: paid, baseDay: day, baseLevel: level, budget: budget ? written(budget) : this.#state.craft.budget, ...own, needs: undefined });
     const all = repriced({ prices: { ...own.prices, base: paid }, since: { ...own.since, base: day } }, {});
-    const job = { target: this.#target(), settings, asked: { given, worst, level, settings, locks, any, budget: this.#state.craft.budget }, ...all, roomPasted: roomOn(text) };
-    await (settings.how === 'exact' ? this.#work('solved', job, { view: 'versions' }, { before }) : this.#climb(job, { locks, budget: most, chosen, before }));
+    const job = { target: this.#target(), settings: atTime(settings), asked: { given, worst, level, settings, locks, any, budget: this.#state.craft.budget }, ...all, roomPasted: roomOn(text) };
+    const pace = { time: clicked ?? settings.time, clicked: Boolean(clicked) };
+    if (settings.how !== 'exact') await this.#climb(job, { locks, budget: most, chosen, before, pace });
+    else if (await this.#work('solved', job, { view: 'versions' }, { before }, { feeds: this.feeds(), isQuick: pace.time !== CHEAPEST }) && pace.time !== CHEAPEST) await this.#toPace(pace);
     const { solved } = this.#state;
     if (solved?.needs) this.#set({ view: 'craft', solved: before?.solved, craft: { ...this.#state.craft, needs: solved.needs } });
     else this.#keepUp();
   }
 
-  /** The plan on Versions again, asked the way it was, whatever Craft says by now, and on the version he clicked. */
-  #solveOver(prices) {
+  /** The plan on Versions again, asked the way it was, whatever Craft says by now, and on the version and the time setting he clicked. */
+  #solveOver(prices, time = undefined) {
     const { job: { asked } = {}, climb } = this.#state.solved ?? {};
     if (asked) this.#in('craft', { ...asked, own: asked.level, raised: [], any: (asked.any ?? []).filter((name) => name in asked.given.want) }); // a lesser version of it is an item of its own
     const { budget } = this.#state.craft;
-    return this.#solve(undefined, prices, budget, climb?.chosen);
+    return this.#solve(undefined, prices, budget, climb?.chosen, time ?? (climb?.pace?.clicked ? climb.pace.time : undefined));
   }
 
   /**
    * Solves this for one of the places on the desk instead of what was there, and says whether it got to the end. The desk shows how long it's been at it until
-   * then, and `more`: whether it's the same craft `anew`, and the plan `before` it.
+   * then, and `more`: whether it's the same craft `anew`, and the plan `before` it. `isQuick` is for only the plan and what it costs, whatever his speed, and `feeds` whose prices it goes by.
    */
-  async #work(place, job, also = {}, more = {}) {
+  async #work(place, job, also = {}, more = {}, { feeds, isQuick } = {}) {
     this.#solving(place)?.stop?.abort();
     const stop = new AbortController();
     const mine = { job, stop, since: Date.now(), ...more };
     const put = (solved, rest) => this.#set({ ...rest, ...(place === 'solved' ? { solved } : { [place]: { ...this.#state[place], solved } }) });
     put(mine, also); // only now: by the time it's done he may be looking at something else
-    const done = await this.#solved(job, stop.signal, { first: URGENT, said: this.#far.follow(place, stop) });
+    const done = await this.#solved(isQuick ? quickly(job) : job, stop.signal, { feeds, first: URGENT, said: this.#far.follow(place, stop) });
     if (this.#solving(place) !== mine) { done.walk?.close(); return false; } // he stopped it, or asked for something else
-    put({ job, since: mine.since, ...(done.error && { before: more.before }), ...done });
+    put({ job: rated(job, done.facts), since: mine.since, feeds, isQuick, ...(done.error && { before: more.before }), ...done });
     return true;
   }
 
@@ -244,9 +248,9 @@ export class Desk {
   // ---- Lesser versions of what he asked for
   /**
    * Costs lesser versions of a craft, each as Quick would, and shows the one his way of asking picks as soon as there is one. The one he clicks himself stays. Then it
-   * tries the guesses about the version on the page, if his speed has any. `made` has every version costed, by its `key`.
+   * goes on to the time setting he picked, and tries the guesses about what's on the page, if his speed has any. `made` has every version costed, by its `key`, and they're told apart at Cheapest.
    */
-  async #climb(job, { locks, budget, chosen, before }) {
+  async #climb(job, { locks, budget, chosen, before, pace }) {
     this.#solving('solved')?.stop?.abort();
     const feeds = this.feeds(); // one hour's prices for all of them, or they can't be told apart by cost
     feeds.catch(() => {}); // each solve says so itself
@@ -259,7 +263,7 @@ export class Desk {
     const far = inClimb(this.#far.follow('solved', stop));
     const unpriced = new Set();
     const lacks = {}; // why an affix can't be had as he asked for it, by its place in `choices`: a price it `needs`, or an `error`
-    this.#set({ view: 'versions', solved: { job, stop, since: Date.now(), before, climb: { choices, made: {}, keys: [], unpriced: [], lacks, budget, asked: budget && job.asked.budget, feeds, chosen } } });
+    this.#set({ view: 'versions', solved: { job, stop, since: Date.now(), before, climb: { choices, made: {}, keys: [], unpriced: [], lacks, budget, asked: budget && job.asked.budget, feeds, chosen, pace } } });
     const as = (version) => ({ ...job, target: craftOf(target, choices, version, this.#runeOf) });
     const known = await this.#costed.at(job, feeds);
     if (signal.aborted) return;
@@ -284,11 +288,10 @@ export class Desk {
       if (wrong.needs) unpriced.add(wrong.needs);
       if (until.aborted || !facts) { walk?.close(); return { error: 'Stopped.', ...wrong }; }
       const key = version.join();
-      const costs = figuresOf(facts);
       const asGood = await asGoodLink(facts.craft, this.#data, { league: facts.market.league }, { choices, version });
       if (until.aborted) { walk?.close(); return { error: 'Stopped.' }; }
-      this.#climbed({ made: { ...this.#state.solved.climb.made, [key]: { job: as(version), facts, walk, version, asGood, ...costs } } });
-      return { key, ...costs };
+      this.#climbed({ made: { ...this.#state.solved.climb.made, [key]: planned({ version, asGood }, { job: as(version), facts, walk }) } });
+      return { key, ...figuresOf(facts) };
     };
     const shown = ({ versions, pick, over, final, whole, failed }) => {
       const { chosen, made } = this.#state.solved.climb;
@@ -298,7 +301,7 @@ export class Desk {
     await climb({ choices, solve, alone, budget, shown, signal, also: chosen?.split(',').map(Number) });
     if (signal.aborted) return;
     this.#set({ solved: ended(this.#state.solved) });
-    await this.#weigh();
+    await this.#toPace();
   }
 
   /** Changes what's known of the versions, and puts the one with this `key` on the page. `wrong` is why there's none. */
@@ -314,37 +317,68 @@ export class Desk {
     const { solved } = this.#state;
     if (!solved?.climb?.keys.includes(key)) throw new Error("I don't have that version.");
     if (key === solved.key) { this.#climbed({ chosen: key }); return; } // it's on the page already, and goes on with what it's at
-    if (solved.weighing) solved.stop?.abort();
-    this.#climbed({ chosen: key }, key);
-    if (solved.weighing) this.#set({ solved: { ...this.#state.solved, stop: undefined, weighing: false } });
-    if (!this.#state.solved.stop) { await this.#weigh(); this.#keepUp(); }
+    this.#leave();
+    const { made } = solved.climb;
+    this.#climbed({ chosen: key, ...(solved.key in made && { made: { ...made, [solved.key]: onlyOn(made[solved.key]) } }) }, key);
+    if (!this.#state.solved.stop) { await this.#toPace(); this.#keepUp(); }
   }
+  /** Stops what was still being worked out about the version on the page, because he's going on to something else there. */
+  #leave() { const { solved } = this.#state; if (!solved.weighing) return; solved.stop?.abort(); this.#set({ solved: { ...solved, stop: undefined, weighing: false } }); }
+
+  // ---- What his time is worth (pace.mjs)
+  /** The time setting he clicks, for the version on the page. It stays, also on the other versions. A plan from disk has no prices beside it to work another out by, so that's all done again. */
+  async #time(time) {
+    const { solved } = this.#state;
+    if (!isPlan(solved)) throw new Error('There is no plan yet.');
+    if (solved.stop && !solved.weighing) return; // versions are still coming in, and there are no such tabs until then
+    const pace = { time, clicked: true };
+    if (time === (solved.weighing === 'time' ? solved.timing : timeOf(solved.job))) { if (solved.climb) this.#climbed({ pace }); return; } // it goes on with what it's at
+    if (!solved.feeds && !solved.climb) { await this.#solveOver({}, time); return; }
+    this.#leave();
+    await this.#toPace(pace);
+    this.#keepUp();
+  }
+  /** Puts the version on the page at the time setting he wants, worked out first where it isn't yet, and then tries the guesses about it. One that only the setting asks for stays off the page where it's over his budget. */
+  async #toPace(pace = this.#state.solved?.climb?.pace ?? { time: CHEAPEST }) {
+    if (!isPlan(this.#state.solved)) return;
+    this.#set({ solved: asOne(this.#state.solved) });
+    this.#climbed({ pace });
+    const { solved: { key, climb: { made, budget } } } = this.#state;
+    const fits = ({ facts }) => Boolean(facts) && (this.#state.solved.climb.pace.clicked || budget === undefined || figuresOf(facts).most <= budget);
+    const there = made[key].times[pace.time];
+    if (there?.facts) this.#planned(there, fits(there)); else if (!await this.#solveAgain(jobAt(made[key], pace.time), 'time', fits)) return;
+    await this.#weigh();
+  }
+  /** Keeps this plan with the version on the page, and puts it there if it `isOn`. */
+  #planned(plan, isOn) { const { key, climb: { made } } = this.#state.solved; this.#climbed({ made: { ...made, [key]: planned(made[key], plan, isOn) } }); }
 
   /** Tries the guesses about the version on the page, once, if his speed has any. */
   async #weigh() {
     const { solved } = this.#state;
     const on = solved.climb.made[solved.key];
-    if (on && !on.weighed && on.job.settings.speed !== 'quick') await this.#solveAgain(on, { weighed: true });
+    if (on && !on.weighed && on.job.settings.speed !== 'quick') await this.#solveAgain(on.job, 'odds');
   }
 
-  /** Solves the version on the page again, for what a quick solve for its cost left out: the guesses about it, or a plan to walk through. `job` is how. */
-  async #solveAgain({ job, ...on }, { weighed }) {
+  /** Solves the version on the page again, for what a quick solve for its cost left out: the guesses about it (`odds`), a plan to walk through (`steps`), or one at another `time` setting, which goes on the page if it `fits`. Says whether it got to the end. */
+  async #solveAgain(job, why, fits = () => true) {
     const { solved } = this.#state;
     const stop = new AbortController();
-    this.#set({ solved: { ...solved, stop, since: Date.now(), weighing: weighed ? 'odds' : 'steps' } });
-    const { facts, walk, error } = await this.#solved(weighed ? job : quickly(job), stop.signal, { feeds: solved.climb.feeds, first: weighed ? undefined : URGENT, said: this.#far.follow('solved', stop) });
-    if (stop.signal.aborted) { walk?.close(); return; }
+    const isOdds = why === 'odds';
+    this.#set({ solved: { ...solved, stop, since: Date.now(), weighing: why, timing: job.settings.time } });
+    const { facts, walk, error } = await this.#solved(isOdds ? job : quickly(job), stop.signal, { feeds: solved.climb.feeds, first: isOdds ? undefined : URGENT, said: this.#far.follow('solved', stop) });
+    if (stop.signal.aborted) { walk?.close(); return false; }
     this.#set({ solved: { ...this.#state.solved, stop: undefined, weighing: false } });
-    this.#climbed({ made: { ...this.#state.solved.climb.made, [solved.key]: { job, ...on, ...this.#state.solved.climb.made[solved.key], ...(facts && { facts, walk, ...figuresOf(facts) }), weighed: Boolean(weighed && facts), unsure: weighed && error } } });
-    if (!weighed && error) throw new Error(error);
+    this.#planned({ job, ...(facts && { facts, walk }), weighed: Boolean(isOdds && facts), ...(why === 'time' ? { error } : { unsure: isOdds && error }) }, why === 'time' && fits({ facts }));
+    if (why === 'steps' && error) throw new Error(error);
+    return true;
   }
 
-  /** What's on Versions with a plan to walk through, made now if it was only costed. Nothing if he stops that, or looks at another version. */
+  /** What's on Versions with a plan to walk through, made now if it was only costed. Nothing if he stops that, or looks at another version or time setting. */
   async #planOn() {
     const { solved } = this.#state;
-    if (solved.climb && !solved.walk) { solved.stop?.abort(); await this.#solveAgain(solved.climb.made[solved.key], {}); }
+    if (solved.climb && !solved.walk) { solved.stop?.abort(); await this.#solveAgain(solved.climb.made[solved.key].job, 'steps'); }
     const { facts, job, walk, key } = this.#state.solved ?? {};
-    return key === solved.key && (walk || !solved.climb) ? { facts, job, walk } : undefined;
+    return key === solved.key && timeOf(job) === timeOf(solved.job) && (walk || !solved.climb) ? { facts, job, walk } : undefined;
   }
 
   // ---- One move at a time
@@ -565,8 +599,9 @@ export class Desk {
     if (!isPlan(solved)) throw new Error('There is no plan yet.');
     const target = of === undefined ? solved.job.target : JSON.parse(of); // that's its name
     const its = { ...solved, job: { ...solved.job, target } };
-    const kept = this.#keptCraft(undefined, its) ?? this.#alike(this.#wantedCrafts(), its);
-    if (kept) this.#trends.sells(kept, typed, market); else this.#in('craft', { sells: withSells(sells, nameOf(target), sellsFrom(typed, market)) });
+    const kept = this.#keptCraft(undefined, its) ?? likest(this.#wantedCrafts(), this.#about(its));
+    const others = kept ? this.#wantedCrafts().filter((s) => isSameItem(s, kept) && !isSame(s, kept)) : []; // it sells for as much at any time setting
+    if (kept) for (const one of [kept, ...others]) this.#trends.sells(one, typed, market); else this.#in('craft', { sells: withSells(sells, nameOf(target), sellsFrom(typed, market)) });
   }
   /** Keeps what's on Versions now, if it's one of a craft he keeps. */
   #keepUp() { const { solved } = this.#state; const kept = this.#keptCraft(); if (kept && (solved.walk || !isCostAsIn(kept, this.#about(solved)))) this.#keepPlan(solved, kept); }
@@ -577,7 +612,7 @@ export class Desk {
     return aboutOf(solved, { ...craft, given: craft.given && askedFor(craft, this.#modsIn(craft.given)) }, isWhole);
   }
   /** Writes down this craft, over `old` where he has it already. Beside another one of the same it starts with what that one sells for. */
-  #write(old, craft) { const twin = !old && this.#wantedCrafts().find((s) => isSame(s, craft)); return saveOver(old, { ...(twin && { sells: sellsLike(twin) }), ...craft }); }
+  #write(old, craft) { const twin = !old && likest(this.#wantedCrafts(), craft); return saveOver(old, { ...(twin && { sells: sellsLike(twin) }), ...craft }); }
   #wantedCrafts() { return savedCrafts().filter((s) => !s.unwanted); } // not one he deleted
   /** Keeps a craft with the plan on Versions, over `old` where he has it already. What he's crafting goes on by the plan it has, and the next one by this. */
   #keepPlan(solved, old, more = {}) {
@@ -606,7 +641,7 @@ export class Desk {
     if (!walk || signal.aborted) { walk?.close(); return; }
     const { climb } = this.#state.solved ?? {};
     const key = climb?.keys.find((k) => climb.made[k].job === job && !climb.made[k].walk);
-    if (key) this.#climbed({ made: { ...climb.made, [key]: { ...climb.made[key], facts, walk, ...figuresOf(facts) } } }); // still there, so he can start it at once
+    if (key) this.#climbed({ made: { ...climb.made, [key]: planned(climb.made[key], { job, facts, walk }) } }); // still there, so he can start it at once
     if (savedCrafts().some((s) => s.id === id)) this.#filePlan(id, { job, facts, walk }); // he may have deleted it
     if (!this.#walks.has(walk)) { await this.#shelf.done(); walk.close(); }
   }
@@ -749,7 +784,8 @@ export class Desk {
     if (!market) throw new Error(noPrices);
     const exact = { ...craft, settings: { ...craft.settings, how: 'exact' } }; // the item he pasted, or the worst tiers he says he'll take. There are no lesser versions here
     const about = startedOf({ ...craft, given: askedFor(exact, this.#modsIn(craft.given)) }, this.#target(exact), typed, market.league);
-    const { id } = saveOver(undefined, askedAgain(savedCrafts().find((s) => isSame(s, about)), about));
+    const crafts = savedCrafts();
+    const { id } = saveOver(undefined, askedAgain(likest([...crafts.filter((s) => s.underWay), ...crafts], about), about));
     this.#solving('resume')?.stop?.abort();
     this.#set({ view: 'continue', craft: { ...this.#state.craft, base: about.prices.base, baseDay: about.since.base, baseLevel: about.target.level }, resume: { choices: {}, target: id } });
   }
@@ -768,7 +804,9 @@ export class Desk {
     if (short) { this.#in('resume', { asks: short }); return; }
     if (!await this.#work('resume', { ...target, ...fitting({ target: its }, item), holding: isWhite ? undefined : text, choices }) || !this.#state.resume.solved.facts) return;
     const { solved } = this.#state.resume;
-    const { walk, facts } = solved;
+    const { walk, facts, job: { settings } } = solved;
+    const now = this.#saved(target.id); // he may have changed something on it meanwhile
+    if (settings.perHour && !now.settings.perHour) save({ ...now, settings: { ...now.settings, perHour: settings.perHour } }, new Date(now.at)); // so that it isn't worked out again the next time
     const isGone = () => this.#state.resume.solved !== solved;
     const cards = walk && await unless(isGone, Promise.all(facts.waysOn.map((w) => (w.own ? undefined : [[w.at, 1]])).map(async (at) => openingCard(facts, await walk.card(at), at))));
     if (!isGone()) this.#in('resume', { cards, open: 0 });
@@ -837,5 +875,5 @@ export class Desk {
 
   /** Everything the pages draw. */
   shown() { return this.#drawn(this.#state); }
-  #drawn(state) { const crafts = savedCrafts(); return shownOf(state, { data: this.#data, crafts, kept: this.#keptCraft(crafts), alike: this.#alike(crafts.filter((s) => !s.unwanted)), trends: this.#trends, vaal: this.#vaal, look: this.#whole.look, isNew: this.isNew, farOf: (solved) => this.#far.of(solved) }); }
+  #drawn(state) { const crafts = savedCrafts(); return shownOf(state, { data: this.#data, crafts, kept: this.#keptCraft(crafts), alike: isPlan(this.#state.solved) ? likest(crafts.filter((s) => !s.unwanted), this.#about(this.#state.solved)) : undefined, trends: this.#trends, vaal: this.#vaal, look: this.#whole.look, isNew: this.isNew, farOf: (solved) => this.#far.of(solved) }); }
 }

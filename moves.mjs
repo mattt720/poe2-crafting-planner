@@ -14,6 +14,8 @@ const add = (into, key, amount) => into.set(key, (into.get(key) ?? 0) + amount);
 const total = (pairs) => pairs.reduce((sum, [, share]) => sum + share, 0);
 const mean = (pairs, of) => pairs.reduce((sum, [n, share]) => sum + share * of(n), 0) / total(pairs);
 const by = (xs, key) => [...Map.groupBy(xs, key).values()];
+/** The seconds left from there (pace.mjs), which a plan from before those has none of. */
+const secondsFrom = (at) => (at.every(([n]) => n.isGoal || n.secondsToGo !== undefined) ? mean(at, (n) => n.secondsToGo ?? 0) : undefined);
 
 /**
  * A move played until something comes of it: `uses`, how many that takes on average, and `ends`, where it can leave the item. One that brings nothing
@@ -164,7 +166,7 @@ export function mixedOf(map, places) {
   const all = at.map(([n]) => n);
   const have = item.have.filter((h) => all.every((n) => n.present.some((m) => m.type === h.type && m.text === h.text))).map((h) => ({ ...h, fractured: all.every((n) => Boolean(n.fractured?.mods.includes(h.text))) }));
   const closed = (side) => Math.min(...all.map((n) => n.closed?.[side] ?? 0));
-  return { mixed: true, item: { ...item, have, also: [], closed: { prefixes: closed('prefixes'), suffixes: closed('suffixes') }, abyssalMark: all.every((n) => n.abyssalMark === item.abyssalMark) ? item.abyssalMark : undefined, locked: all.every(hasLockedJunk) }, toGo: mean(at, (n) => n.expectedCost ?? 0) };
+  return { mixed: true, item: { ...item, have, also: [], closed: { prefixes: closed('prefixes'), suffixes: closed('suffixes') }, abyssalMark: all.every((n) => n.abyssalMark === item.abyssalMark) ? item.abyssalMark : undefined, locked: all.every(hasLockedJunk) }, toGo: mean(at, (n) => n.expectedCost ?? 0), secondsToGo: secondsFrom(at) };
 }
 /**
  * Whether the item a card told of is the one at those places. After a click on the whole plan it said only what every item he could be holding has, so there can be more on it,
@@ -200,7 +202,7 @@ export function cardOf(map, places) {
   const shown = resultsOf(map, at, ends);
   const rerolls = at.map(([n]) => echoesOf(n, map.out.get(n.key), map.say)).filter((x) => x !== undefined);
   return {
-    move: map.act(first), over: isOver(first), cost: mean(at, (n) => n.actionCost ?? 0), uses, repeats, toGo: mean(at, (n) => n.expectedCost ?? 0), was: mean(at, (n) => n.was ?? n.expectedCost ?? 0), item: itemOf(map, at),
+    move: map.act(first), over: isOver(first), cost: mean(at, (n) => n.actionCost ?? 0), uses, repeats, toGo: mean(at, (n) => n.expectedCost ?? 0), secondsToGo: secondsFrom(at), was: mean(at, (n) => n.was ?? n.expectedCost ?? 0), item: itemOf(map, at),
     hit: hitFrom(map, at), results: shown, rest: Math.max(0, 1 - shown.reduce((sum, r) => sum + r.chance, 0)), keepsOne: first.keepsOne === true, reroll: rerolls.length ? Math.min(...rerolls) : undefined,
   };
 }

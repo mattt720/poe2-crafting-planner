@@ -138,7 +138,7 @@ async function serve(isNew) {
   catchUp();
   let timer;
   const stopIn = (ms) => { clearTimeout(timer); timer = ms && setTimeout(async () => { windows.stop(); await Promise.race([desk.close(), after(SAVES_WITHIN)]); process.exit(); }, ms); };
-  const desk = new Desk({ log: noted, isNew, changed: () => windows.changed(), going: (...far) => windows.going(...far) });
+  const desk = new Desk({ time: 'quicker', log: noted, isNew, changed: () => windows.changed(), going: (...far) => windows.going(...far) });
   const windows = windowsOf(desk, { open: (path) => inBrowser(`http://${HERE}:${port}${path}`), emptied: (yes) => stopIn(yes ? EMPTY : 0), did: (...what) => log.write(log.didLine(...what)), watch: log.watcher(), report: () => report(), copied: () => copied() });
   const port = await listen(windows.server);
   mkdirSync(cached('.'), { recursive: true });

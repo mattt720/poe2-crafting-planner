@@ -129,6 +129,10 @@ button.affix.any .ends { flex: none; font-size: 17px; }
 .tabs button { padding: 0; }
 .tabs .money { font-size: 20px; gap: 2px; }
 .tabs .money img { width: 16px; height: 16px; }
+.times button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-height: 76px; padding: 6px 4px; line-height: 1.2; }
+.times small { font: 400 15px/1.25 var(--narrow); }
+.times .money { font-size: 20px; }
+.times .amber { color: var(--accent); }
 .bys { padding-bottom: 10px; border-bottom: 1px solid var(--edge); }
 .by { display: flex; align-items: baseline; gap: 8px; width: 100%; min-height: 48px; padding: 9px 8px; background: none; border: 0; border-radius: 3px; color: var(--text); text-align: left; font: 500 18px/1.35 var(--item); cursor: pointer; }
 .by:hover { background: var(--over); }
@@ -302,6 +306,9 @@ button.chip.bad:hover { border-color: var(--loss); }
 .step > :first-child { text-align: right; font: 700 19px var(--narrow); }
 .step > :last-child { display: flex; align-items: center; gap: 6px; line-height: 1.2; color: var(--dim); }
 .step > :last-child > :not(:last-child) { flex: none; }
+button.step { width: 100%; padding: 0; background: none; border: 0; color: inherit; text-align: left; cursor: pointer; } /* one that pastes when clicked */
+button.step:hover > :last-child { color: var(--text); }
+button.step .next > :last-child { border-bottom: 1px dashed var(--accent); }
 .way .icons { flex: none; display: inline-flex; gap: 2px; }
 
 /* Saved */
@@ -390,4 +397,5 @@ button.sale[aria-pressed=true] { background: var(--over); box-shadow: inset 3px 
 .half { max-width: 180px; }
 .fill { flex: 1; display: flex; min-width: 0; }
 .picks { max-width: 330px; }
+.snug button { padding: 0 6px; white-space: nowrap; }
 .asks .picks, .picks.wide { max-width: none; }

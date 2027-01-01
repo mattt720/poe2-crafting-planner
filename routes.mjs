@@ -1,5 +1,6 @@
 // Other routes beside the cheapest: without junk fractured onto the item, and without a guess nobody has confirmed. Which ones a plan
 // has a reason for, whether one costs nothing and can be the plan, and what the answer says about the rest. craft.mjs solves them.
+import { weightOf } from './pace.mjs';
 import { stepsOf } from './read.mjs';
 import { APART } from './rules.mjs';
 
@@ -45,11 +46,11 @@ function calledShort({ trigger }, plan) {
 
 /**
  * Whether a route is as good as free next to the plan, on average and if what's wanted is rarer than we think, and does what it's for. `first` is
- * what a base costs, which every total has in it.
+ * what a base costs, which every total has in it. Both with their time in them where that counts.
  */
 export function isFree(way, plan, rarer, first) {
   if (![way.plan, way.rarer, rarer].every((s) => s && !s.failed) || !clears(way)) return false;
-  return way.plan.cost + first <= (plan.cost + first) * FREE && way.rarer.cost + first <= (rarer.cost + first) * FREE;
+  return [[way.plan, plan], [way.rarer, rarer]].every(([its, ours]) => weightOf(its) + first <= (weightOf(ours) + first) * FREE);
 }
 const clears = (way) => way.id !== 'junk' || way.plan.locked < OFTEN / 5;
 
