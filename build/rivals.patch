@@ -1,0 +1,177 @@
+diff --git a/packages/optimizer/src/markovReadout.ts b/packages/optimizer/src/markovReadout.ts
+index 840cd383..17b327b5 100644
+--- a/packages/optimizer/src/markovReadout.ts
++++ b/packages/optimizer/src/markovReadout.ts
+@@ -10,7 +10,7 @@ import { actionCostOf, pricedStepOf } from './markovActions.ts';
+ import type { McState, StateKey } from './markovState.ts';
+ import { decodeState, FLAG_NONE } from './markovState.ts';
+ import type { LocateInfo, RouteTable } from './markovRoute.ts';
+-import { finishesFrom, routeFrom } from './markovRoute.ts';
++import { finishesFrom, routeFrom, type RivalMove } from './markovRoute.ts';
+ import { startCandidates } from './markovStarts.ts';
+ import { replayPolicy } from './markovReplay.ts';
+ import type { MarkovOptions, MarkovResult } from './markovFromItem.ts';
+@@ -86,18 +86,21 @@ export function readOut(
+ 
+   /** An Exalt that an omen makes add two is still an Exalt. */
+   const kindOf = ({ def: { action: { currency } } }: CompiledAction): string => (currency === 'greater-exalt' ? 'exalt' : currency);
++  /** What playing a move this once adds to finishing by the plan. One that can leave the item as it was isn't played again. */
++  const addedBy = (a: CompiledAction, i: number): number => (valueOf(a) - V[i]!) * (a.hands ? 1 : 1 - a.selfProb);
++
+   /**
+-   * The move the plan plays from here, and the best of another kind with what it's worth. Every other move is in the running, even one
++   * The move the plan plays from here, and the best of another kind with what it adds. Every other move is in the running, even one
+    * that leaves the item no better off: left out, a dearer one took its place and read as the best there was.
+    */
+-  const bestActions = (i: number): { readonly best: CompiledAction | undefined; readonly second: CompiledAction | undefined; readonly secondVal: number } => {
++  const bestActions = (i: number): { readonly best: CompiledAction | undefined; readonly second: CompiledAction | undefined; readonly more: number } => {
+     const acts = compiled[i]!;
+-    const vals = acts.map((a) => valueOf(a));
+-    const least = (may: (a: CompiledAction) => boolean): number =>
++    const least = (vals: readonly number[], may: (a: CompiledAction) => boolean): number =>
+       vals.reduce((at, val, k) => (val < (vals[at] ?? Infinity) && may(acts[k]!) ? k : at), -1);
+-    const best = acts[least(() => true)];
+-    const next = best === undefined ? -1 : least((a) => kindOf(a) !== kindOf(best));
+-    return { best, second: acts[next], secondVal: vals[next] ?? Infinity };
++    const best = acts[least(acts.map(valueOf), () => true)];
++    const adds = acts.map((a) => addedBy(a, i));
++    const next = best === undefined ? -1 : least(adds, (a) => kindOf(a) !== kindOf(best));
++    return { best, second: acts[next], more: adds[next] ?? Infinity };
+   };
+ 
+   /**
+@@ -161,9 +164,9 @@ export function readOut(
+     outStart[i] = outTo.length;
+     const key = allStates[i]!;
+     if (goalKeys.has(key)) continue;
+-    const { best: a, second, secondVal } = bestActions(i);
++    const { best: a, second, more } = bestActions(i);
+     if (!a) continue;
+-    if (second) seconds.set(i, { action: published(second).action, more: secondVal - V[i]! });
++    if (second) seconds.set(i, { action: published(second).action, more });
+     const shown = published(a);
+     // `published` keeps the omen only where the plan rerolls, having just run the keep rule — so the
+     // line it rerolls below is fresh in `last.bar`, and a player following the plan needs it.
+@@ -189,6 +192,23 @@ export function readOut(
+     outStart, outTo: Int32Array.from(outTo), outProb: Float64Array.from(outProb), rerollAbove, ...(others.size > 0 ? { others } : {}), seconds,
+   });
+ 
++  Object.defineProperty(table, 'rivals', { enumerable: false, value: (i: number): readonly RivalMove[] => {
++    const { best } = bestActions(i);
++    if (!best) return [];
++    const byKind = new Map<string, { readonly a: CompiledAction; readonly more: number }>();
++    for (const a of compiled[i]!) {
++      const more = addedBy(a, i);
++      if (Number.isFinite(more) && kindOf(a) !== kindOf(best) && more < (byKind.get(kindOf(a))?.more ?? Infinity)) byKind.set(kindOf(a), { a, more });
++    }
++    return [...byKind.values()].sort((x, y) => x.more - y.more).map(({ a, more }) => {
++      const { action, cost } = published(a);
++      const bar = action.currency === 'desecrate' && action.echoes ? { rerollAbove: { ...last.bar } } : {};
++      const [to, prob]: [number[], number[]] = [[], []];
++      eachRealized(i, a, (at, p) => { if (p > 0) { to.push(at); prob.push(p); } });
++      return { action, cost, more, to, prob, ...(a.others ? { worst: true as const } : {}), ...bar };
++    });
++  } });
++
+   // The craft's own route: the walk any other root gets too, from the start (markovRoute.ts).
+   const { nodes, edges } = routeFrom(table, startIdx);
+ 
+diff --git a/packages/optimizer/src/markovRoute.ts b/packages/optimizer/src/markovRoute.ts
+index 05572e41..5840dddb 100644
+--- a/packages/optimizer/src/markovRoute.ts
++++ b/packages/optimizer/src/markovRoute.ts
+@@ -215,6 +215,13 @@ export interface RouteTable {
+   readonly others?: ReadonlyMap<number, readonly number[]>;
+   /** By state, the best move of another kind than the plan's, and how much more finishing costs if it's played once. Absent where none gets on with the craft. */
+   readonly seconds?: ReadonlyMap<number, { readonly action: McAction; readonly more: number }>;
++  /**
++   * The moves of other kinds than the plan's from a state, the best of each kind, cheapest first. Worked out when asked, because kept for every state they'd
++   * outweigh the plan. It isn't enumerable: a structured clone leaves it behind and still copies the rest.
++   */
++  readonly rivals?: (state: number) => readonly RivalMove[];
++  /** One state's move swapped for another, to draw the route that starts with it. */
++  readonly instead?: { readonly at: number; readonly move: RivalMove };
+   /** The mod ids that can fill each position, for naming a state's mods. */
+   readonly positions: readonly (readonly string[])[];
+   /** One for each slot as asked, a choice asked twice (repeats.ts) twice over. */
+@@ -236,6 +243,17 @@ export interface RouteTable {
+ /** A modifier the item came with that nobody asked for, as it reads on the item. */
+ export interface OwnMod { readonly modId: string; readonly tierName: string }
+ 
++/** A move the plan doesn't play: what playing it once costs, how much more finishing costs if it's played this once, and where it lands. */
++export interface RivalMove {
++  readonly action: McAction;
++  readonly cost: number;
++  readonly more: number;
++  readonly to: readonly number[];
++  readonly prob: readonly number[];
++  readonly worst?: true;
++  readonly rerollAbove?: { readonly prefix: number; readonly suffix: number };
++}
++
+ /**
+  * What placing a real item in the table needs, beyond `positions` and `obstacles`: the rest of the
+  * solve's own `classifyStart` / `encoderFor` inputs, as plain data so it survives a structured clone.
+@@ -410,8 +428,9 @@ function tableReader(t: RouteTable, endsAtRestart: boolean) {
+     const isGoal = t.goal[i] === 1;
+     const isRestart = endsAtRestart && i === t.restartIdx;
+     const a = isGoal || isRestart ? -1 : t.act[i]!;
+-    const action = a >= 0 ? t.actions[a]! : undefined;
+-    const [prefix, suffix] = [t.rerollAbove[2 * i]!, t.rerollAbove[2 * i + 1]!];
++    const swapped = t.instead?.at === i ? t.instead.move : undefined;
++    const action = swapped ? swapped.action : a >= 0 ? t.actions[a]! : undefined;
++    const [prefix, suffix] = swapped ? [swapped.rerollAbove?.prefix ?? NaN, swapped.rerollAbove?.suffix ?? NaN] : [t.rerollAbove[2 * i]!, t.rerollAbove[2 * i + 1]!];
+     return {
+       key,
+       present: named(st.present & ~obstacleMask),
+@@ -422,8 +441,8 @@ function tableReader(t: RouteTable, endsAtRestart: boolean) {
+         : { mods: named(st.forge.fp), junkPrefixes: st.forge.fjp, junkSuffixes: st.forge.fjs, ...(st.forge.room ? { room: st.forge.room } : {}), ...clearing(st.forge.past) } } : {}),
+       ...flagFieldsOf(st, t.positions, t.obstacles),
+       isStart, isGoal, ...(isRestart ? { isRestart: true as const } : {}),
+-      depth: depthOf(i), expectedCost: t.value[i] ?? Infinity,
+-      ...(action ? { action, actionCost: t.actCost[i]!, ...(t.others?.has(i) ? { worst: true as const } : {}), ...(isStart && t.seconds?.has(i) ? { second: t.seconds.get(i)! } : {}) } : {}),
++      depth: depthOf(i), expectedCost: (t.value[i] ?? Infinity) + (swapped?.more ?? 0),
++      ...(action ? { action, actionCost: swapped?.cost ?? t.actCost[i]!, ...((swapped ? swapped.worst : t.others?.has(i)) ? { worst: true as const } : {}), ...(isStart && t.seconds?.has(i) ? { second: t.seconds.get(i)! } : {}) } : {}),
+       ...(action && (Number.isFinite(prefix) || Number.isFinite(suffix)) ? { rerollAbove: {
+         ...(Number.isFinite(prefix) ? { prefix } : {}), ...(Number.isFinite(suffix) ? { suffix } : {}),
+       } } : {}),
+@@ -443,9 +462,11 @@ function tableReader(t: RouteTable, endsAtRestart: boolean) {
+     const to: number[] = [];
+     // Per finished box: the edge into it, and the items it stands for.
+     const goals = new Map<number, { edge: number; finishes: { junkPrefixes: number; junkSuffixes: number; prob: number }[] }>();
+-    for (let j = t.outStart[i]!; j < t.outStart[i + 1]!; j++) {
+-      const real = t.outTo[j]!;
+-      const prob = t.outProb[j]!;
++    const swapped = t.instead?.at === i ? t.instead.move : undefined;
++    const [first, last] = swapped ? [0, swapped.to.length] : [t.outStart[i]!, t.outStart[i + 1]!];
++    for (let j = first; j < last; j++) {
++      const real = (swapped?.to ?? t.outTo)[j]!;
++      const prob = (swapped?.prob ?? t.outProb)[j]!;
+       const end = canonical(real);
+       if (t.goal[real] === 1) {
+         const fin = decodeState(t.keys[real]!);
+diff --git a/src/lib/engine.ts b/src/lib/engine.ts
+index a47c3f6e..a60dd730 100644
+--- a/src/lib/engine.ts
++++ b/src/lib/engine.ts
+@@ -584,13 +584,17 @@ function buyable(data: PatchData, prices: Prices, policy: CurrencyPolicy | undef
+  * The route from one of a Lab result's starting items (`holdings[].key`) — a walk over the solved
+  * policy the result already carries, so it costs a fraction of a second where another solve would
+  * cost the whole craft again. Null when the result carries no table (see `EngineMarkovResult.routes`) or
+- * the key is not a state of it.
++ * the key is not a state of it. With `rival`, the route that starts with another kind of move than the plan's, and goes on as the
++ * plan does: 0 for the best of those, and null past the last (`RouteTable.rivals`).
+  */
+-export function routeFor(eng: Engine, markov: EngineMarkovResult, key: string): EngineMarkovResult | null {
++export function routeFor(eng: Engine, markov: EngineMarkovResult, key: string, rival?: number): EngineMarkovResult | null {
+   const t = markov.routes;
+   if (!t) return null;
+   const root = t.keys.indexOf(key as (typeof t.keys)[number]);
+-  return root < 0 ? null : mapRoute(eng.data, routeFrom(t, root), markov);
++  if (root < 0) return null;
++  if (rival === undefined) return mapRoute(eng.data, routeFrom(t, root), markov);
++  const move = t.rivals?.(root)[rival];
++  return move ? mapRoute(eng.data, routeFrom({ ...t, instead: { at: root, move } }, root), markov) : null;
+ }
+ 
+ /**

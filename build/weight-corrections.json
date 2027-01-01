@@ -1,0 +1,403 @@
+{
+ "about": "Corrections to POE2HTC's modifier weights, for ordinary modifiers on gear. A weight is only changed if it is still the one in \"from\".",
+ "checked": "2026-12-29",
+ "engineCommit": "bd38a6ec0b0602672d2edb80e36d5dc6b7f13bc6",
+ "patch": "1.0.1",
+ "sources": {
+  "sheet": "WEIGHTS + ILVLS 0.4, the Prohibited Library's recombinator results, https://docs.google.com/spreadsheets/d/1QSAu0A-ZKcHFlQ5QCcUJSMb0ebXq1nxpGRUVgHXVjW8",
+  "beta": "Craft of Exile beta, data for 1.0.1.1 dated 2026-12-24, https://beta.craftofexile.com/json/poe2/1.0.1.1/data.json",
+  "olderBeta": "The same site's data for 0.5.5.5 and 1.0.0.5.2, for what it had before 1.0.1"
+ },
+ "notChanged": [
+  "Daggers: nobody has measured one, and most of their weights are a spear's. The beta has 800 to 1000 for fire, cold and lightning where ours are 800 to 1100, and twice ours for melee levels. Critical Hit Chance at item levels 59 and 73 is 500 and 250 in both, twice what the measured weapons have.",
+  "Energy Shield Recharge Rate on STR/INT and DEX/INT Body Armours: 500 here and on Craft of Exile's main site, 1000 on its beta. The test's sheet supports 500.",
+  "Swords' fire, cold and lightning: the two guesses are within 25% of each other.",
+  "One-hand swords' melee levels at item level 55: 250, as on every measured mace and quarterstaff, where the beta has 200."
+ ],
+ "changes": [
+  {
+   "mod": "Rings/IncreasedCastSpeed",
+   "itemLevel": 1,
+   "from": 1250,
+   "to": 1000,
+   "status": "better guess",
+   "why": "The test's sheet has 800 on rings, and 1.0.1 made it 25% more common. The engine added the 25% to 1000, which is Craft of Exile's figure from before 1.0.1. That's the only one of the sheet's rows Craft of Exile has differently, so one of them slipped, and amulets are 800 in both. If Craft of Exile is right, 1250 was right. Its beta says 1000 now only because it never added the 25%."
+  },
+  {
+   "mod": "Rings/IncreasedCastSpeed",
+   "itemLevel": 18,
+   "from": 1250,
+   "to": 1000,
+   "status": "better guess",
+   "why": "The test's sheet has 800 on rings, and 1.0.1 made it 25% more common. The engine added the 25% to 1000, which is Craft of Exile's figure from before 1.0.1. That's the only one of the sheet's rows Craft of Exile has differently, so one of them slipped, and amulets are 800 in both. If Craft of Exile is right, 1250 was right. Its beta says 1000 now only because it never added the 25%."
+  },
+  {
+   "mod": "Rings/IncreasedCastSpeed",
+   "itemLevel": 35,
+   "from": 1250,
+   "to": 1000,
+   "status": "better guess",
+   "why": "The test's sheet has 800 on rings, and 1.0.1 made it 25% more common. The engine added the 25% to 1000, which is Craft of Exile's figure from before 1.0.1. That's the only one of the sheet's rows Craft of Exile has differently, so one of them slipped, and amulets are 800 in both. If Craft of Exile is right, 1250 was right. Its beta says 1000 now only because it never added the 25%."
+  },
+  {
+   "mod": "Rings/IncreasedCastSpeed",
+   "itemLevel": 51,
+   "from": 1250,
+   "to": 1000,
+   "status": "better guess",
+   "why": "The test's sheet has 800 on rings, and 1.0.1 made it 25% more common. The engine added the 25% to 1000, which is Craft of Exile's figure from before 1.0.1. That's the only one of the sheet's rows Craft of Exile has differently, so one of them slipped, and amulets are 800 in both. If Craft of Exile is right, 1250 was right. Its beta says 1000 now only because it never added the 25%."
+  },
+  {
+   "mod": "Rings/IncreasedCastSpeed",
+   "itemLevel": 60,
+   "from": 1250,
+   "to": 1000,
+   "status": "better guess",
+   "why": "The test's sheet has 800 on rings, and 1.0.1 made it 25% more common. The engine added the 25% to 1000, which is Craft of Exile's figure from before 1.0.1. That's the only one of the sheet's rows Craft of Exile has differently, so one of them slipped, and amulets are 800 in both. If Craft of Exile is right, 1250 was right. Its beta says 1000 now only because it never added the 25%."
+  },
+  {
+   "mod": "Staves/GlobalIncreaseChaosSpellSkillGemLevelWeapon",
+   "itemLevel": 78,
+   "from": 250,
+   "to": 100,
+   "status": "better guess",
+   "why": "The top tier has been +5 at item level 78 since 1.0.0, and no test covers it. The engine took 250 from the old +5 to +6 tier. The sheet's top tier was 100 on every such ladder, and the beta has 100 here."
+  },
+  {
+   "mod": "Staves/GlobalIncreaseColdSpellSkillGemLevelWeapon",
+   "itemLevel": 78,
+   "from": 250,
+   "to": 100,
+   "status": "better guess",
+   "why": "The top tier has been +5 at item level 78 since 1.0.0, and no test covers it. The engine took 250 from the old +5 to +6 tier. The sheet's top tier was 100 on every such ladder, and the beta has 100 here."
+  },
+  {
+   "mod": "Staves/GlobalIncreaseFireSpellSkillGemLevelWeapon",
+   "itemLevel": 78,
+   "from": 250,
+   "to": 100,
+   "status": "better guess",
+   "why": "The top tier has been +5 at item level 78 since 1.0.0, and no test covers it. The engine took 250 from the old +5 to +6 tier. The sheet's top tier was 100 on every such ladder, and the beta has 100 here."
+  },
+  {
+   "mod": "Staves/GlobalIncreaseLightningSpellSkillGemLevelWeapon",
+   "itemLevel": 78,
+   "from": 250,
+   "to": 100,
+   "status": "better guess",
+   "why": "The top tier has been +5 at item level 78 since 1.0.0, and no test covers it. The engine took 250 from the old +5 to +6 tier. The sheet's top tier was 100 on every such ladder, and the beta has 100 here."
+  },
+  {
+   "mod": "Staves/GlobalIncreasePhysicalSpellSkillGemLevelWeapon",
+   "itemLevel": 78,
+   "from": 250,
+   "to": 100,
+   "status": "better guess",
+   "why": "The top tier has been +5 at item level 78 since 1.0.0, and no test covers it. The engine took 250 from the old +5 to +6 tier. The sheet's top tier was 100 on every such ladder, and the beta has 100 here."
+  },
+  {
+   "mod": "OneHand_Swords/Dexterity",
+   "itemLevel": 1,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Dexterity",
+   "itemLevel": 11,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Dexterity",
+   "itemLevel": 22,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Dexterity",
+   "itemLevel": 33,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Dexterity",
+   "itemLevel": 44,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Dexterity",
+   "itemLevel": 55,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Dexterity",
+   "itemLevel": 66,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Dexterity",
+   "itemLevel": 74,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Strength",
+   "itemLevel": 1,
+   "from": 625,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Strength",
+   "itemLevel": 11,
+   "from": 625,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Strength",
+   "itemLevel": 22,
+   "from": 625,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Strength",
+   "itemLevel": 33,
+   "from": 625,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Strength",
+   "itemLevel": 44,
+   "from": 625,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Strength",
+   "itemLevel": 55,
+   "from": 625,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Strength",
+   "itemLevel": 66,
+   "from": 625,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/Strength",
+   "itemLevel": 74,
+   "from": 625,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Dexterity",
+   "itemLevel": 1,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Dexterity",
+   "itemLevel": 11,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Dexterity",
+   "itemLevel": 22,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Dexterity",
+   "itemLevel": 33,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Dexterity",
+   "itemLevel": 44,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Dexterity",
+   "itemLevel": 55,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Dexterity",
+   "itemLevel": 66,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Dexterity",
+   "itemLevel": 74,
+   "from": 750,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Strength",
+   "itemLevel": 1,
+   "from": 1000,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Strength",
+   "itemLevel": 11,
+   "from": 1000,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Strength",
+   "itemLevel": 22,
+   "from": 1000,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Strength",
+   "itemLevel": 33,
+   "from": 1000,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Strength",
+   "itemLevel": 44,
+   "from": 1000,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Strength",
+   "itemLevel": 55,
+   "from": 1000,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Strength",
+   "itemLevel": 66,
+   "from": 1000,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "TwoHand_Swords/Strength",
+   "itemLevel": 74,
+   "from": 1000,
+   "to": 500,
+   "status": "better guess",
+   "why": "On all 20 weapon rows of the test's sheet the attribute weights add up to 1000. The engine has 1375 and 1750 on swords. The even split is the beta's own guess: most weapons with two attributes are 750 and 250."
+  },
+  {
+   "mod": "OneHand_Swords/GlobalIncreaseMeleeSkillGemLevel",
+   "itemLevel": 18,
+   "from": 563,
+   "to": 750,
+   "status": "better guess",
+   "why": "The ladder every measured mace and quarterstaff has. The engine averaged a mace and a spear."
+  },
+  {
+   "mod": "OneHand_Swords/GlobalIncreaseMeleeSkillGemLevel",
+   "itemLevel": 36,
+   "from": 375,
+   "to": 500,
+   "status": "better guess",
+   "why": "The ladder every measured mace and quarterstaff has. The engine averaged a mace and a spear."
+  },
+  {
+   "mod": "OneHand_Swords/GlobalIncreaseMeleeSkillGemLevel",
+   "itemLevel": 55,
+   "from": 188,
+   "to": 250,
+   "status": "better guess",
+   "why": "The ladder every measured mace and quarterstaff has. The engine averaged a mace and a spear."
+  },
+  {
+   "mod": "OneHand_Swords/GlobalIncreaseMeleeSkillGemLevel",
+   "itemLevel": 81,
+   "from": 75,
+   "to": 100,
+   "status": "better guess",
+   "why": "The ladder every measured mace and quarterstaff has. The engine averaged a mace and a spear."
+  },
+  {
+   "mod": "Sceptres/MinionGainPuppetMasterOnCommand",
+   "itemLevel": 55,
+   "from": 1,
+   "to": 500,
+   "status": "better guess",
+   "why": "Blank in the engine, which counts it as never rolling. 500 is the beta's figure and there's no other, but it's nearer than nothing."
+  },
+  {
+   "mod": "Sceptres/MinionGainPuppetMasterOnCommand",
+   "itemLevel": 75,
+   "from": 1,
+   "to": 500,
+   "status": "better guess",
+   "why": "Blank in the engine, which counts it as never rolling. 500 is the beta's figure and there's no other, but it's nearer than nothing."
+  }
+ ]
+}

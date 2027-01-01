@@ -1,0 +1,577 @@
+diff --git a/packages/engine/src/catalyst.ts b/packages/engine/src/catalyst.ts
+index 0ad45693..f5b52cfe 100644
+--- a/packages/engine/src/catalyst.ts
++++ b/packages/engine/src/catalyst.ts
+@@ -6,11 +6,15 @@
+ import type { PatchData } from './types.ts';
+ import { resolveMod } from './pool.ts';
+ 
+-/** A catalyst's tag, as a modifier's `tags` spells it. The Refined ones are for Jewels and in no plan. */
++/** A catalyst's tag, as a modifier's `tags` spells it. */
+ export const CATALYST_TAGS = [
+   'life', 'mana', 'defences', 'physical', 'fire', 'cold', 'lightning', 'chaos', 'attack', 'caster', 'speed', 'attribute', 'minion',
+ ] as const;
+-export type CatalystTag = typeof CATALYST_TAGS[number];
++/** The Refined ones, "on a jewel": the same tags, sold apart. */
++export const REFINED_TAGS = CATALYST_TAGS.map((t) => `refined_${t}` as const);
++export type CatalystTag = typeof CATALYST_TAGS[number] | typeof REFINED_TAGS[number];
++export const catalystTagsFor = (category: string): readonly CatalystTag[] => (category === 'Jewels' ? REFINED_TAGS : CATALYST_TAGS);
++export const hasCatalystTag = (m: { readonly tags: readonly string[] }, tag: string): boolean => m.tags.includes(tag.replace('refined_', ''));
+ 
+ /**
+  * How many times likelier 20% quality makes a modifier with the catalyst's tag: a JUDGEMENT, not data. A player's video
+@@ -19,8 +23,8 @@ export type CatalystTag = typeof CATALYST_TAGS[number];
+  */
+ export const CATALYST_TIMES = 4;
+ 
+-/** The bases a catalyst goes on ("modifiers on a ring or amulet", each catalyst's own text). */
+-export const takesCatalysts = (category: string): boolean => category === 'Rings' || category === 'Amulets';
++/** The bases a catalyst goes on ("modifiers on a ring or amulet", or "on a jewel", each catalyst's own text). */
++export const takesCatalysts = (category: string): boolean => category === 'Rings' || category === 'Amulets' || category === 'Jewels';
+ 
+ /** The catalysts that make this modifier likelier: one for each tag it carries. */
+ export const catalystsFor = (tags: readonly string[]): CatalystTag[] => CATALYST_TAGS.filter((t) => tags.includes(t));
+@@ -32,6 +36,6 @@ export function taggedOf(data: PatchData, pool: readonly string[], tag: Catalyst
+   let byTag = taggedIn.get(pool);
+   if (byTag === undefined) taggedIn.set(pool, byTag = new Map<CatalystTag, readonly string[]>());
+   let ids = byTag.get(tag);
+-  if (ids === undefined) byTag.set(tag, ids = pool.filter((id) => resolveMod(data, id).tags.includes(tag)));
++  if (ids === undefined) byTag.set(tag, ids = pool.filter((id) => hasCatalystTag(resolveMod(data, id), tag)));
+   return ids;
+ }
+diff --git a/packages/engine/src/probability.ts b/packages/engine/src/probability.ts
+index 5d1c35fa..bb45e5f8 100644
+--- a/packages/engine/src/probability.ts
++++ b/packages/engine/src/probability.ts
+@@ -560,7 +560,7 @@ export function forgemarkRefusal(
+   if (item.rarity === 'normal') return 'rarity'; // Magic or Rare (the maintainer, 2026-12-26)
+   const placed = [...item.prefixes, ...item.suffixes];
+   if (placed.some((p) => p.fractured === true)) return 'fractured';
+-  if (item.level > FORGEMARK_MAX_LEVEL[tier]) return 'item-level';
++  if (item.level > forgemarkMaxLevel(item.base.category, tier)) return 'item-level';
+   if (marks.length === 0) return 'no-mark';
+   if (new Set(marks).size !== marks.length) return 'bad-mark';
+   // A desecrated modifier takes a mark like any other (the maintainer, 2026-12-24, reversing 2026-12-19).
+@@ -708,7 +708,7 @@ const DES_BOSS_TAG: Record<DesecrationBossOmen, string> = {
+  *   Jawbone    — "Desecrates a Rare Weapon or Quiver"
+  *   Rib        — "Desecrates a Rare Armour"
+  *   Collarbone — "Desecrates a Rare Amulet, Ring or Belt"
+- *   Cranium    — "Desecrates a Rare Jewel"        (no Jewel bases exist in this app)
++ *   Cranium    — "Desecrates a Rare Jewel"
+  *
+  * A game MECHANIC rather than extracted data, so it lives here beside DES_BOSS_TAG and CURRENCY_FLOOR
+  * rather than in data/patches — those hold what the poe2db extraction produces, and this is neither
+@@ -718,7 +718,7 @@ const DES_BOSS_TAG: Record<DesecrationBossOmen, string> = {
+  * drives: a mid-priced bone, and NO boss targeting (see below). Claiming a plan works when it can't is
+  * the worse failure.
+  */
+-export type DesecrationBone = 'jawbone' | 'rib' | 'collarbone';
++export type DesecrationBone = 'jawbone' | 'rib' | 'collarbone' | 'cranium';
+ 
+ export const BONE_BY_CATEGORY: Record<string, DesecrationBone> = {
+   // "Weapon or Quiver". One and Two Hand Swords and Daggers joined with 1.0.0 (2026-12-13): the 1.0.0.2.8
+@@ -738,6 +738,7 @@ export const BONE_BY_CATEGORY: Record<string, DesecrationBone> = {
+   // collarbone's 4.69ex on the 2026-09-02 sheet, ~11x under) and, because `bossOmenAllowed` is
+   // defined as "not rib", silently refused the boss omens the game does allow on a belt.
+   Amulets: 'collarbone', Rings: 'collarbone', Belts: 'collarbone',
++  Jewels: 'cranium',
+ };
+ 
+ /**
+@@ -760,7 +761,7 @@ export function desecrationBoneFor(category: string): DesecrationBone | undefine
+  * and the 1.0.0 shield classes take Hide.
+  *
+  * NOT the bone map with other names: a Belt takes Hide here, where a bone puts it with the jewellery.
+- * And there is NO fallback — a category missing here takes no Forgemark at all (Tablets, Jewels, anything a
++ * And there is NO fallback — a category missing here takes no Forgemark at all (Tablets, anything a
+  * future patch adds), so a forgotten entry turns the action off instead of charging the wrong material,
+  * the trap `BONE_BY_CATEGORY`'s `?? 'rib'` once fell into with Belts.
+  */
+@@ -771,6 +772,7 @@ export const FORGEMARK_BY_CATEGORY: Readonly<Record<string, ForgemarkMaterial>>
+   Body_Armours: 'hide', Boots: 'hide', Gloves: 'hide', Helmets: 'hide', Shields: 'hide', Tower_Shields: 'hide',
+   Targes: 'hide', Crest_Shields: 'hide', Bucklers: 'hide', Foci: 'hide', Belts: 'hide',
+   Amulets: 'gold', Rings: 'gold',
++  Jewels: 'bloodstone', // "on a Jewel"
+ };
+ 
+ /** The Forgemark material this category takes, or `undefined` where none does. */
+@@ -779,6 +781,11 @@ export function forgemarkMaterialFor(category: string): ForgemarkMaterial | unde
+   return Object.prototype.hasOwnProperty.call(FORGEMARK_BY_CATEGORY, category) ? FORGEMARK_BY_CATEGORY[category] : undefined;
+ }
+ 
++/** The highest item level a grade works on here. Raw Bloodstone has the one grade, and its text gives no limit. */
++export function forgemarkMaxLevel(category: string, tier: CurrencyTier): number {
++  return forgemarkMaterialFor(category) === 'bloodstone' ? Infinity : FORGEMARK_MAX_LEVEL[tier];
++}
++
+ /**
+  * Whether a Desecration on this base can be boss-targeted.
+  *
+@@ -788,11 +795,11 @@ export function forgemarkMaterialFor(category: string): ForgemarkMaterial | unde
+  * with an omen the game would refuse. Desecration still works there; it just draws from the whole pool
+  * (`desecrationProbability`) instead of the boss's 1/N.
+  *
+- * Weapon-or-Jewellery is exactly "not armour", i.e. the jawbone and collarbone groups.
++ * Weapon-or-Jewellery is the jawbone and collarbone groups. A Jewel is neither.
+  */
+ export function bossOmenAllowed(category: string): boolean {
+   const bone = desecrationBoneFor(category);
+-  return bone !== undefined && bone !== 'rib';
++  return bone !== undefined && bone !== 'rib' && bone !== 'cranium';
+ }
+ 
+ /**
+diff --git a/packages/engine/src/types.ts b/packages/engine/src/types.ts
+index 8e970f7f..1b04024f 100644
+--- a/packages/engine/src/types.ts
++++ b/packages/engine/src/types.ts
+@@ -271,4 +271,4 @@ export const FORGEMARK_FLOOR: Record<CurrencyTier, number> = { base: 0, greater:
+ export const FORGEMARK_MAX_LEVEL: Record<CurrencyTier, number> = { base: 64, greater: Infinity, perfect: Infinity };
+ 
+ /** Which Forgemark material a base takes — Iron, Hide or Gold (`FORGEMARK_BY_CATEGORY`, probability.ts). */
+-export type ForgemarkMaterial = 'iron' | 'hide' | 'gold';
++export type ForgemarkMaterial = 'iron' | 'hide' | 'gold' | 'bloodstone';
+diff --git a/packages/optimizer/src/essenceTwins.ts b/packages/optimizer/src/essenceTwins.ts
+index 295e6948..ebd77152 100644
+--- a/packages/optimizer/src/essenceTwins.ts
++++ b/packages/optimizer/src/essenceTwins.ts
+@@ -54,7 +54,8 @@ export function essenceTwinOf(
+   const pool = mod.type === 'prefix' ? base.pools.essence.prefixes : base.pools.essence.suffixes;
+   for (const id of pool) {
+     const e = resolveMod(data, id);
+-    if (e.source !== 'essence' || e.family !== mod.family || e.type !== mod.type) continue;
++    const emotion = base.category === 'Jewels' && e.source === 'perfect_essence'; // it goes on a Rare, but an item still holds one of the two
++    if ((e.source !== 'essence' && !emotion) || e.family !== mod.family || e.type !== mod.type) continue;
+     for (let k = 0; k < e.tiers.length; k++) {
+       const tier = e.tiers[k]!;
+       const j = mod.tiers.findIndex((r) => sameRanges(r, tier));
+@@ -176,7 +177,7 @@ export function fitTwins(
+   const namedTargets = named.map((i) => targets[i]!);
+   const namedCands = named.map((i) => cands[i]!);
+   const positions = resolveSiblings(
+-    data, pools, mergeSlots(namedCands, slotIndexGroups(namedTargets)).targets, desecratable, [], [], false,
++    data, pools, mergeSlots(namedCands, slotIndexGroups(namedTargets)).targets, desecratable, [], [], false, false,
+   ).list.length;
+   const room = Math.max(0, Math.min(MAX_POSITIONS - positions, MAX_POSITIONS - namedCands.length));
+   const groups = slotIndexGroups(targets);
+diff --git a/packages/optimizer/src/fromItem.ts b/packages/optimizer/src/fromItem.ts
+index 2fd93ffb..936091fc 100644
+--- a/packages/optimizer/src/fromItem.ts
++++ b/packages/optimizer/src/fromItem.ts
+@@ -15,11 +15,10 @@
+ // per-perfect-essence side omens are explored.
+ 
+ import type { ItemState, PatchData } from '../../engine/src/types.ts';
+-import { FORGEMARK_MAX_LEVEL } from '../../engine/src/types.ts';
+ import type { PlanStep } from '../../engine/src/plan.ts';
+ import { evaluatePlanFrom } from '../../engine/src/plan.ts';
+ import { resolveMod } from '../../engine/src/pool.ts';
+-import { bossOmenAllowed, desecrationOmenForMod, forgemarkMaterialFor, isEssenceMod } from '../../engine/src/probability.ts';
++import { bossOmenAllowed, desecrationOmenForMod, forgemarkMaterialFor, forgemarkMaxLevel, isEssenceMod } from '../../engine/src/probability.ts';
+ import { limitsOf, slotLimitsAt } from '../../engine/src/item.ts';
+ import type { CurrencyPolicy, Prices } from './cost.ts';
+ import { planExpectedCost, pricesForBase, stepAvailable } from './cost.ts';
+@@ -109,7 +108,7 @@ function forgemarkMarkable(
+   if (forgemarkMaterialFor(start.base.category) === undefined) return [];
+   const placed = [...start.prefixes, ...start.suffixes];
+   if (placed.some((p) => p.fractured === true)) return [];
+-  const priced = (['base', 'greater', 'perfect'] as const).some((tier) => start.level <= FORGEMARK_MAX_LEVEL[tier]
++  const priced = (['base', 'greater', 'perfect'] as const).some((tier) => start.level <= forgemarkMaxLevel(start.base.category, tier)
+     && stepAvailable(prices, policy, { currency: 'forgemark', marks: { length: 1 }, ...(tier === 'base' ? {} : { tier }) }));
+   // Speed only: `leverOptions` drops an unpriced or excluded grade anyway, so the frontier is the same
+   // without this line — it saves trying steps no grade could be bought for.
+diff --git a/packages/optimizer/src/markovCatalyst.ts b/packages/optimizer/src/markovCatalyst.ts
+index 20a11249..a4c0d7fa 100644
+--- a/packages/optimizer/src/markovCatalyst.ts
++++ b/packages/optimizer/src/markovCatalyst.ts
+@@ -10,11 +10,13 @@
+ 
+ import type { Mod, PatchData } from '../../engine/src/types.ts';
+ import { modTierWeight, poolTotalWeight, resolveMod } from '../../engine/src/pool.ts';
+-import type { CatalystTag } from '../../engine/src/catalyst.ts';
++import { hasCatalystTag, type CatalystTag } from '../../engine/src/catalyst.ts';
+ import type { McTarget } from './markovState.ts';
+ import { has } from './markovState.ts';
+ 
+-export { CATALYST_TAGS, CATALYST_TIMES, takesCatalysts, type CatalystTag } from '../../engine/src/catalyst.ts';
++export {
++  CATALYST_TAGS, CATALYST_TIMES, REFINED_TAGS, catalystTagsFor, hasCatalystTag, takesCatalysts, type CatalystTag,
++} from '../../engine/src/catalyst.ts';
+ 
+ export interface CatalystWeights {
+   /** What `tag` adds to one position's weight at `floor`: filling it, and occupying it at any tier. */
+@@ -26,7 +28,7 @@ export interface CatalystWeights {
+ }
+ 
+ export function catalystWeights(data: PatchData, level: number, tag: CatalystTag, times: number): CatalystWeights {
+-  const tagged = (m: Mod): boolean => m.tags.includes(tag);
++  const tagged = (m: Mod): boolean => hasCatalystTag(m, tag);
+   const more = times - 1;
+   const taggedOf = new Map<readonly string[], readonly string[]>();
+   return {
+@@ -62,5 +64,5 @@ export function usefulTags(
+   for (const slot of slotMasks) if ((slot & present) === 0) wanted |= slot;
+   wanted &= ~blocked;
+   return offered.filter((tag) => list.some((t, i) => has(wanted, i) && room[t.type]
+-    && t.mods.some((m) => m.mod.source === 'normal' && m.mod.tags.includes(tag))));
++    && t.mods.some((m) => m.mod.source === 'normal' && hasCatalystTag(m.mod, tag))));
+ }
+diff --git a/packages/optimizer/src/markovLevels.ts b/packages/optimizer/src/markovLevels.ts
+index 2921efbe..cd6b1d4c 100644
+--- a/packages/optimizer/src/markovLevels.ts
++++ b/packages/optimizer/src/markovLevels.ts
+@@ -15,6 +15,7 @@
+ import type { ItemBase, ItemState, Mod, PatchData } from '../../engine/src/types.ts';
+ import { familiesOf, floorFor } from '../../engine/src/pool.ts';
+ import { carvedInReach } from '../../engine/src/probability.ts';
++import { hasCatalystTag } from './markovCatalyst.ts';
+ import type { McState, McTarget, SeenTag, StateKey } from './markovState.ts';
+ import { bit, encodeState, flagJunkSide, flagTarget, flaggedTarget, has, markSideOf, occupiedFamilies, seenKey } from './markovState.ts';
+ import type { LevelDist } from './markovWhittling.ts';
+@@ -216,7 +217,7 @@ export function createLevels(ctx: LevelsContext) {
+   const pairs = (mods: Rollable, floor: number, boost?: { readonly tag: string; readonly times: number }): [number, number][] =>
+     mods.flatMap(({ mod, from, to }) => {
+       const min = floorFor(mod, floor, level);
+-      const times = boost && mod.tags.includes(boost.tag) ? boost.times : 1;
++      const times = boost && hasCatalystTag(mod, boost.tag) ? boost.times : 1;
+       return mod.tiers.slice(from, to).flatMap((t): [number, number][] => (t.ilvl <= level && t.ilvl >= min ? [[t.ilvl, t.weight * times]] : []));
+     });
+   const sharesOf = (d: LevelDist | undefined): readonly number[] => {
+diff --git a/packages/optimizer/src/markovLocate.ts b/packages/optimizer/src/markovLocate.ts
+index 2195ec22..f8c0b4a7 100644
+--- a/packages/optimizer/src/markovLocate.ts
++++ b/packages/optimizer/src/markovLocate.ts
+@@ -6,6 +6,8 @@
+ // that item, by construction rather than by a second reading of the rules.
+ 
+ import type { ItemState, PatchData } from '../../engine/src/types.ts';
++import { isEssenceMod } from '../../engine/src/probability.ts';
++import { isAbyssalMark } from '../../engine/src/bone.ts';
+ import { bandedKey } from './markovLevels.ts';
+ import type { OwnMod, RouteTable } from './markovRoute.ts';
+ import type { McTarget, StateKey } from './markovState.ts';
+@@ -61,6 +63,12 @@ export function keyOfItem(table: RouteTable, data: PatchData, item: ItemState):
+     };
+   }
+ 
++  // One crafted modifier an item: where the plan lands one, another that's in no position can't pass for plain junk.
++  const stray = [...item.prefixes, ...item.suffixes].some((p) => { const m = data.mods.get(p.modId); return m !== undefined && isEssenceMod(m) && !isAbyssalMark(m) && !idxOf.has(p.modId); });
++  if (stray && table.actions.some((a) => a.currency === 'perfect-essence' || a.currency === 'essence')) {
++    return { ok: false, reason: 'That item has a crafted modifier this plan doesn’t want, and the plan lands one of its own.' };
++  }
++
+   const s = classifyStart(data, item, list, idxOf, new Map(at.blocks), false, at.marks === true);
+   const key = encoderFor(at.classes.map((c) => [...c]))(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity);
+   // A plan that remembers level bands keeps the item under its own name where it holds that state.
+diff --git a/packages/optimizer/src/markovProblem.ts b/packages/optimizer/src/markovProblem.ts
+index 6e50bf3c..a1de608c 100644
+--- a/packages/optimizer/src/markovProblem.ts
++++ b/packages/optimizer/src/markovProblem.ts
+@@ -3,14 +3,13 @@
+ // single state exists. Split out of markovFromItem.ts unchanged (2026-11-12); see that file's header.
+ 
+ import type { ItemBase, ItemState, PatchData } from '../../engine/src/types.ts';
+-import { FORGEMARK_MAX_LEVEL } from '../../engine/src/types.ts';
+-import { excluded, familiesOf, modTierWeight, resolveMod } from '../../engine/src/pool.ts';
+-import { carvedInReach, essenceRivals, forgemarkMaterialFor, isEssenceMod } from '../../engine/src/probability.ts';
++import { excluded, familiesOf, familyAvailable, modTierWeight, resolveMod } from '../../engine/src/pool.ts';
++import { carvedInReach, essenceRivals, forgemarkMaterialFor, forgemarkMaxLevel, isEssenceMod } from '../../engine/src/probability.ts';
+ import { limitsOf } from '../../engine/src/item.ts';
+ import type { Prices } from './cost.ts';
+ import { CATALYSING_OMEN, RULES, catalystKey, pricesForBase, stepAvailable } from './cost.ts';
+ import { whittles } from './markovWhittling.ts';
+-import { CATALYST_TAGS, CATALYST_TIMES, takesCatalysts } from './markovCatalyst.ts';
++import { CATALYST_TIMES, catalystTagsFor, hasCatalystTag, takesCatalysts } from './markovCatalyst.ts';
+ import { cheapestRemover, removerSides } from './removerPick.ts';
+ import { essenceFillers } from './essenceFillers.ts';
+ import { noSourceLeft } from './noSource.ts';
+@@ -208,7 +207,7 @@ export function resolveProblem(
+   const canPay = (key: string): boolean => opts.lockCeiling === undefined || prices.currency[key]! < opts.lockCeiling;
+   const forgemarkGrades = opts.forgemarks === false || fracturedIds.size > 0 || bloodvials
+     || forgemarkMaterialFor(start.base.category) === undefined ? []
+-    : FORGEMARK_GRADES.filter((g) => start.level <= FORGEMARK_MAX_LEVEL[g.strength] && prices.currency[g.key] !== undefined && !opts.policy?.excluded.has(g.key) && canPay(g.key))
++    : FORGEMARK_GRADES.filter((g) => start.level <= forgemarkMaxLevel(start.base.category, g.strength) && prices.currency[g.key] !== undefined && !opts.policy?.excluded.has(g.key) && canPay(g.key))
+       .map((g) => g.strength);
+   // …and a Fracturing Orb (markovFracture.ts): the sheet prices it, the player has it, nothing is fractured yet. On
+   // the gear that takes a Forgemark only: nothing read says the orb works on a Precursor Tablet.
+@@ -218,8 +217,8 @@ export function resolveProblem(
+   // …and catalysed Exalts (markovCatalyst.ts), for the tags the sheet prices and a target carries.
+   const tags = opts.catalysts === false || !takesCatalysts(start.base.category) || prices.omens[CATALYSING_OMEN] === undefined
+     || opts.policy?.excluded.has(CATALYSING_OMEN) ? []
+-    : CATALYST_TAGS.filter((tag) => prices.currency[catalystKey(tag)] !== undefined && !opts.policy?.excluded.has(catalystKey(tag))
+-      && targets.some((t) => { const m = resolveMod(data, t.modId); return m.source === 'normal' && m.tags.includes(tag); }));
++    : catalystTagsFor(start.base.category).filter((tag) => prices.currency[catalystKey(tag)] !== undefined && !opts.policy?.excluded.has(catalystKey(tag))
++      && targets.some((t) => { const m = resolveMod(data, t.modId); return m.source === 'normal' && hasCatalystTag(m, tag); }));
+   const catalysts = tags.length === 0 ? undefined : { tags, times: opts.catalysts === undefined || opts.catalysts === false ? RULES.catalystTimes ?? CATALYST_TIMES : opts.catalysts };
+   /*
+    * ESSENCE TWINS are offered, not asked for (essenceTwins.ts). Each costs a position, and a craft whose
+@@ -260,8 +259,8 @@ export function resolveProblem(
+     .flatMap((c) => essenceRivals(data, pools.essence, c.mod)))];
+   // A crafted mod the item starts with blocks a target of its family too, and no pool offers it.
+   const heldCrafted = [...start.prefixes, ...start.suffixes].filter((p) => p.fractured !== true)
+-    .map((p) => resolveMod(data, p.modId)).filter(isEssenceMod);
+-  const siblings = resolveSiblings(data, pools, merged.targets, desecratable, rivals, heldCrafted);
++    .map((p) => resolveMod(data, p.modId)).filter((m) => isEssenceMod(m) && !isAbyssalMark(m)); // the Mark's way off is the bone
++  const siblings = resolveSiblings(data, pools, merged.targets, desecratable, rivals, heldCrafted, cands.some((c) => isEssenceMod(c.mod)));
+   const list = siblings.list;
+   const n = list.length;
+   if (n > MAX_CANDIDATES) {
+@@ -432,6 +431,7 @@ export function resolveProblem(
+    * mods, so it annuls the held essence before applying the new one, and `ItemActions` renders this
+    * reason beside those routes exactly as it already does for a Magic start.
+    */
++  // Since then `resolveSiblings` gives one that can come off a position of its own, so this is only for a fractured one.
+   if (craftedTargets > 0) {
+     const strays = [...start.prefixes, ...start.suffixes]
+       .map((p) => data.mods.get(p.modId))
+@@ -619,8 +619,9 @@ export function resolveProblem(
+    */
+   const listFamilies = new Set(list.flatMap((t) => [...familiesOfTarget(t)]));
+   const removable = removerSides(data, start, list.some((t) => t.twin === true || isEssenceMod(representative(t))));
+-  const removerOn = (sd: 'prefix' | 'suffix'): string | undefined => !removable[sd] ? undefined : cheapestRemover(data, prices, opts.policy,
+-    pools.essence[sd === 'prefix' ? 'prefixes' : 'suffixes'].filter((id) => !excluded(resolveMod(data, id), listFamilies)),
++  /** `on`: a real item, whose junk rules out a remover of its own family. The lattice doesn't know which junk it has. */
++  const removerOn = (sd: 'prefix' | 'suffix', on?: ItemState): string | undefined => !removable[sd] ? undefined : cheapestRemover(data, prices, opts.policy,
++    pools.essence[sd === 'prefix' ? 'prefixes' : 'suffixes'].filter((id) => !excluded(resolveMod(data, id), listFamilies) && (!on || familyAvailable(data, on, resolveMod(data, id)))),
+     level);
+   const removerMods = desecratable ? { prefix: removerOn('prefix'), suffix: removerOn('suffix') } : {};
+   const remover = removerMods.prefix === undefined && removerMods.suffix === undefined ? undefined : {
+@@ -639,7 +640,7 @@ export function resolveProblem(
+   });
+ 
+   return {
+-    remover, fillers, catalysts, mark: marked,
++    remover, removerOn, fillers, catalysts, mark: marked,
+     data, start, prices, level, baseLimits, limits, spare, pools, locked, list, n, slots, slotMasks, goalMasks, siblings,
+     idsOf, desecratedBit, conflicts, idxOf, side, exaltPrice, fillCostOf, classes, encode, onlyCanonical, s0,
+     restartKey, isGoal, desecratable, bloodvials, symmetric: encode !== encodeState, lockCeiling: opts.lockCeiling,
+diff --git a/packages/optimizer/src/markovReadout.ts b/packages/optimizer/src/markovReadout.ts
+index d77f046a..8a39e7e6 100644
+--- a/packages/optimizer/src/markovReadout.ts
++++ b/packages/optimizer/src/markovReadout.ts
+@@ -202,6 +202,7 @@ export function readOut(
+       ...(opts.fillOnFinish ? { finishCost: (item: ItemState) =>
+         ((baseLimits.prefixes - item.prefixes.length) + (baseLimits.suffixes - item.suffixes.length)) * exaltPrice! } : {}),
+       costOf: (a) => actionCostOf(prices, a),
++      removerOn: p.removerOn,
+       ...(banded ? { bandedKey: banded.keyOf } : {}),
+       ...(p.catalysts ? { catalystTimes: p.catalysts.times } : {}), ...(p.mark ? { marks: true } : {}),
+       // An omened Desecration rerolls where the plan does, at the line the table records.
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index cd6971b9..def23cd5 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -22,6 +22,7 @@ import {
+   ALCHEMY_MOD_COUNT, ANCIENT_BONE_FLOOR, DESECRATION_OFFER_COUNT, essenceRivals, lowestLevelMods,
+ } from '../../engine/src/probability.ts';
+ import { limitsOf, sideLimit } from '../../engine/src/item.ts';
++import { hasCatalystTag } from './markovCatalyst.ts';
+ import type { McAction } from './markovActions.ts';
+ import { markFloorAt } from './cost.ts';
+ import { FRACTURE_MIN_MODS } from './markovFracture.ts';
+@@ -157,6 +158,8 @@ export interface ReplayContext {
+   readonly policy: ReadonlyMap<StateKey, McAction>;
+   readonly isGoal: (s: McState) => boolean;
+   readonly costOf: (a: McAction) => number;
++  /** The remover to play on this side of a real item: the plan's own can be of a family its junk already holds. */
++  readonly removerOn?: (side: AffixType, on: ItemState) => string | undefined;
+   /** The solved value of a state — what finishing from it still costs. Only the `sell` rule reads it. */
+   readonly valueOf?: (key: StateKey) => number | undefined;
+   /** What a fresh base costs, when the craft may start over. Only the `sell` rule reads it. */
+@@ -177,7 +180,7 @@ export interface ReplayContext {
+ }
+ 
+ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayReport {
+-  const { data, start, list, idxOf, blocks, encode, policy, isGoal, costOf, finishCost, valueOf, restartCost, reroll, catalystTimes, bandedKey, marks = false } = ctx;
++  const { data, start, list, idxOf, blocks, encode, policy, isGoal, costOf, removerOn, finishCost, valueOf, restartCost, reroll, catalystTimes, bandedKey, marks = false } = ctx;
+   const runs = Math.max(1, Math.floor(opts.runs));
+   const rng = mulberry32(opts.seed ?? 1);
+   const maxActions = opts.maxActions ?? 1_000_000;
+@@ -447,6 +450,15 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     }
+   };
+ 
++  /** The plan's move, with another remover where the item can't take that one. It only clears the desecrated mod's slot, so any will do. */
++  const playable = (action: McAction | undefined, item: ItemState): McAction | undefined => {
++    if (action?.currency !== 'perfect-essence' || !action.remover) return action;
++    const left = { ...item, prefixes: item.prefixes.filter((p) => !isFlagged(p)), suffixes: item.suffixes.filter((p) => !isFlagged(p)) };
++    const named = resolveMod(data, action.target);
++    const other = familyAvailable(data, left, named) ? undefined : removerOn?.(named.type, left);
++    return other === undefined ? action : { ...action, target: other };
++  };
++
+   const holds = (item: ItemState, w: { readonly id: string; readonly min?: number; readonly max?: number }): boolean => {
+     const placed = item.prefixes.find((p) => p.modId === w.id) ?? item.suffixes.find((p) => p.modId === w.id);
+     if (!placed) return false;
+@@ -573,7 +585,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+           continue;
+         }
+       }
+-      const action = policy.get(key);
++      const action = playable(policy.get(key), item);
+       if (!action) return { ok: false, reason: `the policy has no move for state ${key}` };
+       if (++moves > maxActions) return { ok: false, reason: tooLong(moves) };
+       // The clock, read every 4,096 moves: a craft of millions of them is seconds on its own.
+@@ -708,7 +720,7 @@ const add = (
+   for (let i = 0; i < poolMods.length; i++) {
+     let w = (i < nPrefix ? prefixOpen : suffixOpen) ? weights[i]! : 0;
+     if (w > 0) for (const f of poolFams[i]!) if (occupied[f] === 1) { w = 0; break; }
+-    if (boost && poolMods[i]!.tags.includes(boost.tag)) w *= boost.times;
++    if (boost && hasCatalystTag(poolMods[i]!, boost.tag)) w *= boost.times;
+     scratch[i] = w;
+     total += w;
+   }
+diff --git a/packages/optimizer/src/markovSiblings.ts b/packages/optimizer/src/markovSiblings.ts
+index 0e6c5a41..df09737e 100644
+--- a/packages/optimizer/src/markovSiblings.ts
++++ b/packages/optimizer/src/markovSiblings.ts
+@@ -78,6 +78,8 @@ export function resolveSiblings(
+   rivals: readonly Mod[] = [],
+   /** Mods the item STARTS with that no pool can roll — crafted ones — and that may block a target all the same. */
+   held: readonly Mod[] = [],
++  /** The craft lands a crafted mod, so one the item starts with is in its way until it's off: an obstacle of its own, like a rival. */
++  oneCrafted = false,
+   /** Track apart the mods that can block one target two at a time, where that fits. False counts the fewest positions a craft takes. */
+   apart = true,
+ ): Siblings {
+@@ -108,6 +110,7 @@ export function resolveSiblings(
+   const twice = targets.map((t, i) => apart && canBlockTwice(famsOf[i]!, others.filter((m) => m.type === t.type)));
+   for (const mod of others) {
+     const { id } = mod;
++    if (oneCrafted && held.includes(mod)) { groups.set(id, [mod]); continue; }
+     const fams = familiesOf(mod);
+     const hit = famsOf.flatMap((f, i) => (f.some((x) => fams.includes(x)) ? [i] : []));
+     if (hit.length === 0) {
+@@ -140,7 +143,7 @@ export function resolveSiblings(
+     list.push({ mods: mods.map((mod) => ({ mod, minIndex: 0 })), type, fractured: false, obstacle: true });
+     sameSide.push(over);
+   }
+-  if (list.length > MAX_POSITIONS && twice.some(Boolean)) return resolveSiblings(data, pools, targets, desecratable, rivals, held, false);
++  if (list.length > MAX_POSITIONS && twice.some(Boolean)) return resolveSiblings(data, pools, targets, desecratable, rivals, held, oneCrafted, false);
+   const onPrefix = list.reduce((m, t, i) => (t.type === 'prefix' ? m | bit(i) : m), 0);
+   return { list, obstacles: { prefix, suffix, onPrefix }, sameSide, blocks };
+ }
+diff --git a/src/lib/catalysts.ts b/src/lib/catalysts.ts
+index d4252484..d6991b58 100644
+--- a/src/lib/catalysts.ts
++++ b/src/lib/catalysts.ts
+@@ -2,22 +2,25 @@
+ // solver knows a catalyst by its tag (markovCatalyst.ts); the player looks for it by name.
+ 
+ import { catalystKey } from '../../packages/optimizer/src/cost.ts';
+-import { CATALYST_TAGS, type CatalystTag } from '../../packages/optimizer/src/markovCatalyst.ts';
++import { CATALYST_TAGS, REFINED_TAGS, type CatalystTag } from '../../packages/optimizer/src/markovCatalyst.ts';
+ 
+-const NAMES: Readonly<Record<CatalystTag, string>> = {
++const NAMES: Readonly<Record<typeof CATALYST_TAGS[number], string>> = {
+   life: 'Flesh Catalyst', mana: 'Neural Catalyst', defences: 'Carapace Catalyst', physical: 'Uul-Netol’s Catalyst',
+   fire: 'Xoph’s Catalyst', cold: 'Tul’s Catalyst', lightning: 'Esh’s Catalyst', chaos: 'Chayula’s Catalyst',
+   attack: 'Reaver Catalyst', caster: 'Sibilant Catalyst', speed: 'Skittering Catalyst', attribute: 'Adaptive Catalyst',
+   minion: 'Necrotic Catalyst',
+ };
+ 
+-export const catalystName = (tag: CatalystTag): string => NAMES[tag];
++export const catalystName = (tag: CatalystTag): string => {
++  const plain = tag.replace('refined_', '') as typeof CATALYST_TAGS[number];
++  return `${plain === tag ? '' : 'Refined '}${NAMES[plain]}`;
++};
+ 
+ /** Every sheet key a catalyst is priced under. */
+ export const CATALYST_KEYS: readonly string[] = CATALYST_TAGS.map(catalystKey);
+ 
+ /** The catalyst behind a sheet key, or undefined for any other key. */
+ export const catalystOfKey = (key: string): string | undefined => {
+-  const tag = CATALYST_TAGS.find((t) => catalystKey(t) === key);
+-  return tag === undefined ? undefined : NAMES[tag];
++  const tag = [...CATALYST_TAGS, ...REFINED_TAGS].find((t) => catalystKey(t) === key);
++  return tag === undefined ? undefined : catalystName(tag);
+ };
+diff --git a/src/lib/engine.ts b/src/lib/engine.ts
+index d729649d..a47c3f6e 100644
+--- a/src/lib/engine.ts
++++ b/src/lib/engine.ts
+@@ -334,7 +334,7 @@ export function optimize(
+   const base = withRunes(raw, opts.runes ?? []);
+   // A white base passes through Magic, so a rolled target may be forced by its Essence (essenceTwins.ts), or by a Perfect one.
+   const twins = withEssenceTwins(data, base, toTierTargets(data, targets), level, limitsOf(base).crafted,
+-    buyable(prices, opts.policy));
++    buyable(data, prices, opts.policy));
+   const tiers = withPerfectOffer(data, prices, { base, level, prefixes: [], suffixes: [] }, twins, opts.policy);
+   const res = optimizePareto(data, prices, base, tiers, { ...opts, level });
+   // A pool rune's weights are assumed, and weight is in the denominator of every weighted draw — so
+@@ -398,7 +398,7 @@ export function optimizeItemMarkov(
+   // A modifier the item has from an Essence is the one asked for, and the other way round (heldTwins.ts).
+   const targets = asHeld(data, item, wanted);
+   const named = toTierTargets(data, targets);
+-  const tiers = twinsFor(data, state, named, buyable(prices, opts.policy));
++  const tiers = twinsFor(data, state, named, buyable(data, prices, opts.policy));
+   const solve = (t: readonly TierTarget[]) => (withoutBones
+     ? markovBoneFreeFirst(data, prices, state, t, opts, withoutBones)
+     : markovFromItem(data, prices, state, t, opts));
+@@ -488,7 +488,7 @@ export function checkItemMethod(
+   const { data, prices } = eng;
+   const state = buildItemState(data, item);
+   const named = toTierTargets(data, asHeld(data, item, targets));
+-  const twins = twinsFor(data, state, named, buyable(prices, opts.policy));
++  const twins = twinsFor(data, state, named, buyable(data, prices, opts.policy));
+   // The Perfect Essence's modifier is in the craft only where the plan it settled on has a place for it.
+   const offer = best && perfectOffer(data, prices, state, twins, opts.policy);
+   const tiers = offer?.tiers.every((t) => best!.routes.positions.some((ids) => ids.includes(t.modId))) ? offer.tiers : twins;
+@@ -566,15 +566,18 @@ function sameSlots(all: readonly TierTarget[], rest: readonly TierTarget[]): boo
+ function twinsFor(
+   data: PatchData, state: ItemState, tiers: TierTarget[], available: (modId: string, tierName: string) => boolean,
+ ): TierTarget[] {
+-  if (state.rarity === 'rare') return looseTwins(data, state, tiers);
+-  const held = [...state.prefixes, ...state.suffixes].some((m) => isEssenceMod(resolveMod(data, m.modId)));
+-  if (held) return tiers;
+-  return withEssenceTwins(data, state.base, tiers, state.level, limitsOf(state.base).crafted, available);
++  if (state.rarity === 'rare' && state.base.category !== 'Jewels') return looseTwins(data, state, tiers); // an emotion goes on a Rare Jewel
++  const held = [...state.prefixes, ...state.suffixes].filter((m) => isEssenceMod(resolveMod(data, m.modId)));
++  const heldFast = [...state.prefixes, ...state.suffixes].some((m) => m.fractured === true && isEssenceMod(resolveMod(data, m.modId)));
++  const twins = withEssenceTwins(data, state.base, tiers, state.level, limitsOf(state.base).crafted, available);
++  if (state.base.category === 'Jewels' && !heldFast) return twins; // another one is in the way until it's off (markovSiblings.ts)
++  return held.every((m) => twins.some((t) => t.essenceTwin && t.modId === m.modId)) ? twins : tiers; // it can hold one, unless that's it already
+ }
+ 
+ /** Whether an essence at a level can be bought: priced on the sheet, and not excluded by the player. */
+-function buyable(prices: Prices, policy: CurrencyPolicy | undefined): (modId: string, tierName: string) => boolean {
+-  return (modId, tierName) => stepAvailable(prices, policy, { currency: 'essence', add: modId, essenceLevel: essenceLevelOf(tierName) });
++function buyable(data: PatchData, prices: Prices, policy: CurrencyPolicy | undefined): (modId: string, tierName: string) => boolean {
++  return (modId, tierName) => stepAvailable(prices, policy, data.mods.get(modId)?.source === 'perfect_essence'
++    ? { currency: 'perfect-essence', add: modId } : { currency: 'essence', add: modId, essenceLevel: essenceLevelOf(tierName) });
+ }
+ 
+ /**
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index 6510ffe0..e1663bdc 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -73,6 +73,7 @@ const FORGEMARK_NAME: Record<ForgemarkMaterial, Record<CurrencyTier, string>> =
+   iron: { base: 'Crimson Iron', greater: 'Sanguine Iron', perfect: 'Sovereign Iron' },
+   hide: { base: 'Scarlet Hide', greater: 'Incurable Hide', perfect: 'Undying Hide' },
+   gold: { base: 'Vermilion Gold', greater: 'Auric Gold', perfect: 'Eternal Gold' },
++  bloodstone: { base: 'Raw Bloodstone', greater: 'Raw Bloodstone', perfect: 'Raw Bloodstone' }, // it has the one grade
+ };
+ export function forgemarkName(material: ForgemarkMaterial | undefined, tier: CurrencyTier = 'base'): string {
+   return material ? FORGEMARK_NAME[material][tier] : `Forgemark${ORB_SUFFIX[tier]}`;
+@@ -681,6 +682,7 @@ function mapNode(
+     return {
+       text: label(ids),
+       type: data.mods.get(ids[0]!)?.type ?? 'prefix',
++      ...(ids.every((id) => { const m = data.mods.get(id); return m !== undefined && isEssenceMod(m); }) ? { crafted: true as const } : {}),
+       ...(tier === undefined ? {} : { tier }),
+     };
+   };
+diff --git a/src/lib/engineTypes.ts b/src/lib/engineTypes.ts
+index 43b4f056..e1d9b7f0 100644
+--- a/src/lib/engineTypes.ts
++++ b/src/lib/engineTypes.ts
+@@ -357,6 +357,8 @@ export interface PolicyMod {
+   readonly type: 'prefix' | 'suffix';
+   /** 1 = best. See above for when it is absent. */
+   readonly tier?: number;
++  /** An Essence, Alloy or emotion put it there, so it's the item's crafted modifier. Its text is a rolled one's. */
++  readonly crafted?: true;
+ }
+ 
+ export interface EnginePolicyNode {

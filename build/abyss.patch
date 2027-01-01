@@ -1,0 +1,61 @@
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index 3face812..f32028dd 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -34,6 +34,8 @@ export const ECHOES_OMEN = 'OmenofAbyssalEchoes';
+ export const RULES = {
+   /** The lowest level a bone on the Mark of the Abyssal Lord offers, in hundredths of the item's. Published nowhere: 40 is the maintainer's (`MARK_FLOOR_SHARE`), 0 the cautious one. */
+   markFloor: 100 * MARK_FLOOR_SHARE,
++  /** An Essence of the Abyss works on an item with a bone's modifier on it, where that's the one it takes. Off: the game refuses it, as it did in the test. */
++  abyssRepeats: true,
+   /** A Forgemark reveals a modifier on the side it was put on. Off: on either, as an Exalted Orb's lands. */
+   marksKeepSide: true,
+   /** An item with a closed Forgemark on can be crafted on, takes a Fracturing Orb, and is reforged later (`waiting` in markovForgemark.ts). */
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index 116dfe11..c7570629 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -623,6 +623,8 @@ export function createActionSpace(params: ActionSpaceParams): {
+   const alloyLeft = (s: McState, mid: McState): boolean => (mayHoldAlloys(s, 'prefix') && mid.jp === s.jp) || (mayHoldAlloys(s, 'suffix') && mid.js === s.js);
+   const markOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix'): Dist => {
+     const out: Dist = new Map();
++    if (!RULES.abyssRepeats && hasDesecrated(s)) return out;
++    if (!craftedRoom(s)) return out; // the Mark is a crafted modifier too, and whether the game looks before or after one comes off isn't known
+     for (const [key, p] of removeOutcomes(s, constrainTo)) {
+       const mid = decodeState(key);
+       // Worth nothing where the bone could not follow: one it placed is still on the item.
+diff --git a/packages/optimizer/src/markovLocate.ts b/packages/optimizer/src/markovLocate.ts
+index edd5a71f..128a951f 100644
+--- a/packages/optimizer/src/markovLocate.ts
++++ b/packages/optimizer/src/markovLocate.ts
+@@ -69,6 +69,9 @@ export function keyOfItem(table: RouteTable, data: PatchData, item: ItemState):
+   if (strays.some((m) => isEssenceMod(m) && !isAbyssalMark(m)) && table.actions.some((a) => a.currency === 'perfect-essence' || a.currency === 'essence' || a.currency === 'contempt')) {
+     return { ok: false, reason: 'That item has a crafted modifier this plan doesn’t want, and the plan lands one of its own.' };
+   }
++  if (at.marks !== true && [...item.prefixes, ...item.suffixes].some((p) => { const m = data.mods.get(p.modId); return m !== undefined && isAbyssalMark(m); })) {
++    return { ok: false, reason: 'That item has the Mark of the Abyssal Lord on it, and this plan never puts one on, so it has no bone for it.' };
++  }
+   if (strays.some(isOddPick) && table.actions.some((a) => a.currency === 'flux')) {
+     return { ok: false, reason: 'That item has a resistance a Flux could pick, and this plan can’t follow what it would become.' };
+   }
+diff --git a/src/lib/pasteItem.ts b/src/lib/pasteItem.ts
+index a79565bc..a3719455 100644
+--- a/src/lib/pasteItem.ts
++++ b/src/lib/pasteItem.ts
+@@ -10,6 +10,7 @@ import { resolveMods } from '../../packages/engine/src/resolveMods.ts';
+ import type { ResolvedLine } from '../../packages/engine/src/resolveMods.ts';
+ import { baseNameIndex, findBaseInName } from '../../packages/engine/src/baseLookup.ts';
+ import { resolveMod } from '../../packages/engine/src/pool.ts';
++import { isAbyssalMark } from '../../packages/engine/src/bone.ts';
+ import { DEFAULT_LIMITS, withRoom } from '../../packages/engine/src/item.ts';
+ import { tierDisplay } from '../../packages/engine/src/tierFit.ts';
+ import { limitsWithRunes, runesFor } from '../../packages/engine/src/runes.ts';
+@@ -157,7 +158,7 @@ function toRow(
+     modId,
+     tiers,
+     tierDisplay,
+-    side: modId === undefined ? undefined : resolveMod(data, modId).type,
++    side: modId === undefined ? undefined : isAbyssalMark(resolveMod(data, modId)) ? from.find((m) => m.side)?.side ?? 'prefix' : resolveMod(data, modId).type, // the Mark goes on either side
+     fractured: from.some((m) => m.fractured),
+     desecrated: from.some((m) => m.desecrated),
+     crafted: from.some((m) => m.crafted),

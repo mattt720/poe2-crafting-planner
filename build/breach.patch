@@ -1,0 +1,71 @@
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index 02d3666e..e1b96875 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -42,6 +42,8 @@ export const RULES = {
+   sidePick: 0.5,
+   /** What each Flux does (markovFlux.ts). Absent, none is ever used. */
+   fluxes: undefined as FluxTable | undefined,
++  /** Whether an essence whose modifier lands fractured (`Mod.fractures`) works on an item that has a fractured one already. */
++  breachOnFractured: false,
+   /**
+    * Potent Liquid Contempt (markovContempt.ts). Absent, it is never used. `gives`: its two modifiers, by the side each makes room on.
+    * `prefixRoom`: how often it's the one for prefixes. `anyOthers`: whether the finished jewel may hold modifiers nobody asked for.
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index c87474d2..54bd1860 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -120,6 +120,8 @@ export interface ActionSpaceParams {
+   readonly alchemy?: boolean;
+   /** Catalysed Exalts (markovCatalyst.ts): the tags on offer, how many times likelier each makes its modifiers, and the slots to fill. */
+   readonly catalysts?: { readonly tags: readonly CatalystTag[]; readonly times: number; readonly slotMasks: readonly number[] };
++  /** Every item in this space holds a fractured modifier already (`RULES.breachOnFractured`). */
++  readonly locked?: boolean;
+   /** Another space's rolls (`createRolls`), where the two differ only in what is fractured and how much a side holds. */
+   readonly rolls?: Rolls;
+   /** An Essence that only fills a free position (`fillerOutcomes`), per side. Built by `essenceFillers`. */
+@@ -530,6 +532,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+   const perfectEssenceOutcomes = (s: McState, i: number, constrainTo?: 'prefix' | 'suffix'): Dist => {
+     const t = list[i]!;
+     if (limits.crafted === 0) return new Map(); // a Contempt is the one it may hold, even with nothing else on the item
++    if (representative(t).fractures && params.locked && !RULES.breachOnFractured) return new Map();
+     if (representative(t).eitherSide) return constrainTo === undefined ? eitherSideOutcomes(s, i) : new Map();
+     const out: Dist = new Map();
+     if (has(s.present, i) || has(s.blocked, i)) return out;
+diff --git a/packages/optimizer/src/markovForgemark.ts b/packages/optimizer/src/markovForgemark.ts
+index 302382c5..db6341b0 100644
+--- a/packages/optimizer/src/markovForgemark.ts
++++ b/packages/optimizer/src/markovForgemark.ts
+@@ -305,7 +305,7 @@ export function createForgemark(params: ForgemarkParams): {
+     const more = (sd: 'prefix' | 'suffix'): number => (tag.room === sd ? 1 : 0);
+     const { remover: _, ...uncrafted } = params;
+     const { actionsOf } = createActionSpace({
+-      ...(tag.room ? uncrafted : params),
++      ...(tag.room ? uncrafted : params), locked: true,
+       list: list.map((t, i) => (has(tag.fp, i) ? { ...t, fractured: true } : t)),
+       limits: own,
+       // A Contempt's own modifier never rolls, so it keeps nothing out of the pool.
+diff --git a/packages/optimizer/src/markovLattice.ts b/packages/optimizer/src/markovLattice.ts
+index bb85d392..2c5021b5 100644
+--- a/packages/optimizer/src/markovLattice.ts
++++ b/packages/optimizer/src/markovLattice.ts
+@@ -47,6 +47,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+     junkFamilies: opts.junkFamilies !== false,
+     fullSideRules: opts.fullSideRules !== false,
+     alchemy: ![...start.prefixes, ...start.suffixes].some((m) => m.fractured),
++    locked: [...start.prefixes, ...start.suffixes].some((m) => m.fractured),
+     bossTargetable: bossOmenAllowed(start.base.category),
+     ...(opts.policy ? { policy: opts.policy } : {}),
+     ...(opts.restartCost === undefined
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 386bb02b..0f8c5d54 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -384,6 +384,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+    */
+   const given = (item: ItemState, mod: Mod, tierIndex: number, into: Rarity): ItemState | undefined => {
+     if (!familyAvailable(data, item, mod)) return undefined;
++    if (mod.fractures && !RULES.breachOnFractured && [...item.prefixes, ...item.suffixes].some((p) => p.fractured)) return undefined;
+     const others = essenceRivals(data, start.base.pools.essence, mod).filter((m) => familyAvailable(data, item, m));
+     const got = others.length === 0 ? mod : [mod, ...others][Math.floor(rng() * (others.length + 1))]!;
+     return place(item, got.type, { modId: got.id, tierName: got.tiers[tierIndex]!.name, ...(got.fractures ? { fractured: true } : {}) }, into);

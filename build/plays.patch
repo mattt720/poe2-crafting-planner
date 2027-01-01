@@ -1,0 +1,148 @@
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 5a25c23d..8e956c6f 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -53,6 +53,8 @@ export interface ReplayOptions {
+    * even `MIN_RUNS` crafts would take `GIVE_UP_AFTER` times this.
+    */
+   readonly maxMillis?: number;
++  /** Stop once the mean is this sure: its standard error over itself. No clock, so the numbers are the same on every machine. */
++  readonly sureTo?: number;
+   /**
+    * How far along the replay is, 0–1: crafts played over `runs`, or time spent over `maxMillis`,
+    * whichever is further — the one that will end it. Called each time that moves by a hundredth.
+@@ -77,6 +79,8 @@ export interface ReplayOptions {
+   readonly replaceCost?: number;
+ }
+ 
++/** How many crafts apart `sureTo` is looked at. */
++const SURE_CHECK = 500;
+ /** Crafts played whatever the clock says, so a share is never read off a handful of them. */
+ const MIN_RUNS = 64;
+ /**
+@@ -494,11 +498,13 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     }
+     return best;
+   };
++  const varianceOf = (mean: number): number => (played > 1 ? Math.max(0, (sumSq - played * mean * mean) / (played - 1)) : 0);
+   for (let run = 0; run < runs; run++) {
+     // Read every craft: one long craft takes tens of milliseconds, so reading it every 64 overshot a
+     // 2-second clock by seconds and left a progress bar still for as long.
+     const now = Date.now();
+     if (run >= MIN_RUNS && now > deadline) break;
++    if (opts.sureTo !== undefined && run > 0 && run % SURE_CHECK === 0 && Math.sqrt(varianceOf(sum / run) / run) <= opts.sureTo * (sum / run)) break;
+     const done = Math.min(1, Math.max(run / runs, (now - begun) / (opts.maxMillis ?? Infinity)));
+     if (opts.onProgress && done - shown >= 0.01) {
+       shown = done;
+@@ -574,7 +580,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     for (let k = 0; k < watch.length; k++) seenCount[k]! += seen[k]!;
+   }
+   const mean = sum / played;
+-  const variance = played > 1 ? Math.max(0, (sumSq - played * mean * mean) / (played - 1)) : 0;
++  const variance = varianceOf(mean);
+   return {
+     ok: true,
+     runs: played,
+diff --git a/src/lib/engine.ts b/src/lib/engine.ts
+index 23b9ad81..d729649d 100644
+--- a/src/lib/engine.ts
++++ b/src/lib/engine.ts
+@@ -410,18 +410,20 @@ export function optimizeItemMarkov(
+    * a craft whose twins did not settle is solved again as asked, and that answer stands when it is exact
+    * and no dearer than what the twins reached. Only a craft that already ran out pays the second solve, and not one so far
+    * beyond the clock that it would run out again (`outOfReach`): 20 to 30 s on a held Ring for nothing.
++   * That answer is exact for the craft as asked, not for the one with the offer in it, so it says so.
+    */
++  let twinsUntried = false;
+   if (tiers.length !== named.length && !(res.feasible && (res.bound === 'exact' || res.outOfReach))) {
+     const plain = solve(named);
+     const settled = plain.feasible && plain.bound === 'exact';
+-    if (settled && (!res.feasible || plain.expectedCost <= res.expectedCost)) res = plain;
++    if (settled && (!res.feasible || plain.expectedCost <= res.expectedCost)) { res = plain; twinsUntried = true; }
+   }
+   // A wanted modifier a Perfect Essence gives (perfectOffer.ts): only where the craft costs enough for one to pay.
+   let played = tiers;
+   const offer = perfectOffer(data, prices, state, tiers, opts.policy);
+   if (offer && worthOffering(offer, res)) {
+     const offered = solve(offer.tiers);
+-    if (offerWins(offered, res)) { res = offered; played = offer.tiers; }
++    if (offerWins(offered, res)) { res = offered; played = offer.tiers; twinsUntried = false; }
+   }
+   // An item there is only one of, and no number still: what smaller crafts that finish it cost (markovNarrowed.ts).
+   res = markovNarrowed(data, prices, state, named, opts, res);
+@@ -440,7 +442,8 @@ export function optimizeItemMarkov(
+   // exact solve, or a ceiling whose plan was checked to finish (`routes`). Priced on the sheet the solve
+   // resolved for this base, since a bone's price is the base's.
+   const uses = countUses && res.routes ? markovUses(res.routes, pricesForBase(prices, state.base)) : undefined;
+-  return mapMarkov(data, res, usesAssumedPool(item.runes ?? []), shown, uses);
++  const mapped = mapMarkov(data, res, usesAssumedPool(item.runes ?? []), shown, uses);
++  return twinsUntried ? { ...mapped, twinsUntried: true } : mapped;
+ }
+ 
+ /**
+diff --git a/src/lib/engineTypes.ts b/src/lib/engineTypes.ts
+index 10c88cce..43b4f056 100644
+--- a/src/lib/engineTypes.ts
++++ b/src/lib/engineTypes.ts
+@@ -510,6 +510,8 @@ export interface EngineMarkovResult {
+   readonly omenUntried?: true;
+   /** The places any one of several modifiers fills, where the plan tells those apart. Absent: it has none. */
+   readonly places?: readonly EnginePlace[];
++  /** The best plan for the craft exactly as asked: whether an essence that gives a wanted mod at another tier makes it cheaper was not settled. See optimizeItemMarkov. */
++  readonly twinsUntried?: true;
+   /** Average cost under the optimal policy. */
+   readonly expectedCost: number;
+   /** False when value iteration hit its sweep cap instead of converging — then `expectedCost` is a
+diff --git a/src/lib/solve.ts b/src/lib/solve.ts
+index c2a754dd..af976f41 100644
+--- a/src/lib/solve.ts
++++ b/src/lib/solve.ts
+@@ -38,8 +38,11 @@ interface ExcludingRequest {
+    * Also play the solved plan out on real items (markovReplay.ts) — the spread of what one craft costs,
+    * for the gear tabs' "Play it out". On demand, because it runs to a clock of its own: seconds a
+    * compute nobody asked it of would wait through. The Tablets tab gets it from its watch list instead.
++   * A number plays until the average is that sure (`ReplayOptions.sureTo`), with no clock, so that it comes out the same on any machine.
+    */
+-  readonly playOut?: boolean;
++  readonly playOut?: boolean | number;
++  /** For a `playOut` that's a number: how long it may take all the same, in milliseconds. */
++  readonly playOutMillis?: number;
+   /**
+    * Price-sheet keys for currencies and omens the player doesn't have ('chaos_perfect',
+    * 'OmenofLight', …). An array, not a Set, so the worker message is plainly structured-clone-safe;
+@@ -314,6 +317,8 @@ const MODEL_BEFORE_REPLAY = 0.1;
+  * is larger too — a gear solve can itself take seconds, where a tablet's takes milliseconds.
+  */
+ const PLAYOUT_MILLIS = 4_000;
++/** The most a play-out with no clock plays, however unsure its average still is. */
++const SURE_RUNS = 100_000;
+ const MODEL_BEFORE_PLAYOUT = 0.5;
+ /**
+  * The model's share of the bar the solve without bones takes, when a craft is solved that way first
+@@ -472,6 +477,8 @@ export function runSolve(loaded: Engine, req: SolveRequest, onProgress?: (p: Sol
+     ...(eff?.solver === undefined ? {} : { solver: eff.solver }),
+     ...(req.room === undefined ? {} : { room: req.room }),
+   });
++  /** How many crafts the play-out plays, and for how long at most. */
++  const plays = typeof req.playOut === 'number' ? { runs: SURE_RUNS, sureTo: req.playOut, ...(req.playOutMillis === undefined ? {} : { maxMillis: req.playOutMillis }) } : { runs: REPLAY_RUNS, maxMillis: PLAYOUT_MILLIS };
+   const started = Date.now();
+   /**
+    * What is LEFT of the wall clock, with a floor.
+@@ -523,7 +530,7 @@ export function runSolve(loaded: Engine, req: SolveRequest, onProgress?: (p: Sol
+     };
+     const mdpReport = onProgress ? { onProgress: stage(again ? 0.3 : 0, 1, playsWhittling(eng, req.item.baseId, policy)) } : {};
+     const playOut = req.playOut ? { replay: {
+-      runs: REPLAY_RUNS, seed: 1, watch: [], maxMillis: PLAYOUT_MILLIS,
++      ...plays, seed: 1, watch: [],
+       onProgress: (fraction: number): void => onProgress?.({ phase: 'playout', fraction: within([mdpSpan[1], ITEM_MDP[1]], fraction, 1) }),
+     } } : {};
+     // …and the whole solved policy, so Craft along can follow the plan move by move from the item you hold
+@@ -656,7 +663,7 @@ export function runSolve(loaded: Engine, req: SolveRequest, onProgress?: (p: Sol
+     : Math.max(2_000, eff.withBonesMillis - (Date.now() - started));
+   const model = markovOrReason(() => optimizeItemMarkov(sheet, mdpItem, req.targets, spared(withSweepLimit(withPolicy({
+     ...(watch ? { replay: {
+-      runs: REPLAY_RUNS, seed: 1, watch, maxMillis: req.watch ? REPLAY_MILLIS : PLAYOUT_MILLIS,
++      ...(req.watch ? { runs: REPLAY_RUNS, maxMillis: REPLAY_MILLIS } : plays), seed: 1, watch,
+       ...(req.sell?.some((p) => p > 0) ? { sell: req.sell, ...(missSells ? { replaceCost: baseCost } : {}) } : {}),
+       onProgress: (fraction: number): void => replayProgress(fraction, 1),
+     } } : {}),

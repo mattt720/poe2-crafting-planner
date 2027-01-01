@@ -1,0 +1,110 @@
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index f9565b2e..5f6e13e3 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -19,6 +19,7 @@
+ import type { PlanResult, PlanStep } from '../../engine/src/plan.ts';
+ import type { AffixType, CurrencyTier, ItemBase, Mod } from '../../engine/src/types.ts';
+ import type { AnnulOmen, ChaosOmen, DesecrationBossOmen, EssenceOmen } from '../../engine/src/probability.ts';
++import { MARK_FLOOR_SHARE } from '../../engine/src/bone.ts';
+ import { desecrationBoneFor, forgemarkMaterialFor } from '../../engine/src/probability.ts';
+ 
+ /**
+@@ -28,6 +29,13 @@ import { desecrationBoneFor, forgemarkMaterialFor } from '../../engine/src/proba
+  * price: `averageStepCost` adds it for a step list, the solver and the Quick check add it themselves.
+  */
+ export const ECHOES_OMEN = 'OmenofAbyssalEchoes';
++/** Rule switches the ledger sets before a solve. As they are here, a rule is as the maintainer has it wherever he has one. */
++export const RULES = {
++  /** The lowest level a bone on the Mark of the Abyssal Lord offers, in hundredths of the item's. Published nowhere: 40 is the maintainer's (`MARK_FLOOR_SHARE`), 0 the cautious one. */
++  markFloor: 100 * MARK_FLOOR_SHARE,
++};
++/** That lowest level, on an item of this one. */
++export const markFloorAt = (level: number): number => (RULES.markFloor / 100) * level;
+ 
+ /**
+  * The only fields of a step that PRICING reads.
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index ce086b37..adee0c46 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -20,10 +20,9 @@ import type { BoneDraw, Hands } from './markovBone.ts';
+ import { createBone, sameHands } from './markovBone.ts';
+ import { createJunk } from './markovJunk.ts';
+ import type { Siblings } from './markovSiblings.ts';
+-import { ECHOES_OMEN, cheapestEssenceLevel, essenceLevelOf, stepIsPriced } from './cost.ts';
++import { ECHOES_OMEN, cheapestEssenceLevel, essenceLevelOf, markFloorAt, stepIsPriced } from './cost.ts';
+ import type { ActionDef, DesecrateAction, ExaltStrength, McAction } from './markovActionTypes.ts';
+ import { actionCostOf, addPriceKey, allowsAction, pricedStepOf, strengthPriceKey } from './markovActionTypes.ts';
+-import { markBoneFloor } from '../../engine/src/bone.ts';
+ import type { Dist, FlagCode, McRarity, McState, McTarget, SideIndex, StateEncoder, StateKey } from './markovState.ts';
+ import type { EssenceFillers } from './essenceFillers.ts';
+ import {
+@@ -465,7 +464,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+   /** The bone on a marked item: the Mark off, then the three, on its side. */
+   const markedDraw = (s: McState, side: 'prefix' | 'suffix', boss?: DesecrationBossOmen): BoneDraw | undefined =>
+     desecrateDraw({ ...s, jp: s.jp - (side === 'prefix' ? 1 : 0), js: s.js - (side === 'suffix' ? 1 : 0), flagged: FLAG_NONE },
+-      side, markBoneFloor(level), boss);
++      side, markFloorAt(level), boss);
+ 
+   // ── Perfect Essence ────────────────────────────────────────────────────────────────────────────
+   // Forces its own mod on while eating one existing mod at random — so the removal half is exactly the
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 8e956c6f..50c1f4fc 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -16,13 +16,14 @@
+ 
+ import type { AffixType, ItemState, Mod, PatchData, PlacedMod, Rarity } from '../../engine/src/types.ts';
+ import { CURRENCY_FLOOR, FORGEMARK_FLOOR } from '../../engine/src/types.ts';
+-import { BONE_CARVED_CHANCE, bonePools, isAbyssalMark, markBoneFloor } from '../../engine/src/bone.ts';
++import { BONE_CARVED_CHANCE, bonePools, isAbyssalMark } from '../../engine/src/bone.ts';
+ import { familiesOf, familyAvailable, floorFor, modTierWeight, resolveMod } from '../../engine/src/pool.ts';
+ import {
+   ALCHEMY_MOD_COUNT, ANCIENT_BONE_FLOOR, DESECRATION_OFFER_COUNT, essenceRivals, lowestLevelMods,
+ } from '../../engine/src/probability.ts';
+ import { limitsOf, sideLimit } from '../../engine/src/item.ts';
+ import type { McAction } from './markovActions.ts';
++import { markFloorAt } from './cost.ts';
+ import { FRACTURE_MIN_MODS } from './markovFracture.ts';
+ import type { McState, McTarget, StateEncoder, StateKey } from './markovState.ts';
+ import { BRICK_KEY, bit, classifyStart, encodeState as encodeStateRaw, forgedKey, isBrick } from './markovState.ts';
+@@ -275,7 +276,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+    * Every family on the item is out, the unwanted modifiers' included, which the lattice cannot see. Empty when nothing can land.
+    */
+   const reveal = (item: ItemState, a: Desecrate, on?: AffixType): Offer[] => {
+-    const floor = a.marked ? markBoneFloor(level) : a.ancient ? ANCIENT_BONE_FLOOR : 0;
++    const floor = a.marked ? markFloorAt(level) : a.ancient ? ANCIENT_BONE_FLOOR : 0;
+     const taken = new Set([...item.prefixes, ...item.suffixes].flatMap((p) => familiesOf(resolveMod(data, p.modId))));
+     const may = (sd: AffixType): boolean => (a.side === undefined || a.side === sd) && (on === undefined || on === sd) && !sideFull(item, sd);
+     const open = { prefix: may('prefix'), suffix: may('suffix') };
+diff --git a/packages/optimizer/src/markovWhittled.ts b/packages/optimizer/src/markovWhittled.ts
+index 749bd4a2..b3f2491b 100644
+--- a/packages/optimizer/src/markovWhittled.ts
++++ b/packages/optimizer/src/markovWhittled.ts
+@@ -17,7 +17,7 @@ import type { ItemState } from '../../engine/src/types.ts';
+ import { CURRENCY_FLOOR } from '../../engine/src/types.ts';
+ import { ANCIENT_BONE_FLOOR } from '../../engine/src/probability.ts';
+ import { resolveMod } from '../../engine/src/pool.ts';
+-import { cheapestEssenceLevel } from './cost.ts';
++import { cheapestEssenceLevel, markFloorAt } from './cost.ts';
+ import { alchemyDraws } from './markovAlchemy.ts';
+ import type { McAction } from './markovActions.ts';
+ import type { CompiledAction } from './markovCompile.ts';
+@@ -33,7 +33,6 @@ import type { KnownPlan, McSolved } from './markovSolve.ts';
+ import { solveLattice } from './markovSolve.ts';
+ import type { Hands } from './markovBone.ts';
+ import { splitHands } from './markovBone.ts';
+-import { markBoneFloor } from '../../engine/src/bone.ts';
+ import type { McState, StateKey } from './markovState.ts';
+ import {
+   FLAG_NONE, bit, decodeState, encodeState, has, perSideCap, popcount, prefUsed,
+@@ -490,7 +489,7 @@ export function whittledLattice(p: McProblem, l: BuiltLattice, solved: McSolved,
+     }
+     onto = canon(onto);
+     const from = onto;
+-    const floor = act.marked ? markBoneFloor(p.level) : act.ancient ? ANCIENT_BONE_FLOOR : 0;
++    const floor = act.marked ? markFloorAt(p.level) : act.ancient ? ANCIENT_BONE_FLOOR : 0;
+     const parts: Parts[] = [];
+     const ways = a.to.map((t, j) => {
+       const s = decodeState(allStates[t]!);

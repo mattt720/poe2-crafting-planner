@@ -1,0 +1,32 @@
+WHOSE WORK THIS IS
+
+The planner as a whole is free software under the GNU Affero General Public License, version 3: see LICENSE in its folder, or AGPL-3.0.txt
+here in the zip.
+You may use it, change it and pass it on under that licence. It comes with no warranty.
+Its source is all in its own folder, which is planner\versions\<number> in the zip and everything on GitHub: the .mjs and .js files are what runs and what we write. The one file that's built is engine/engine.mjs.
+Its source is in engine/source.tar.gz and build/. With Node and git installed, "npm install" and then "node build/build-engine.mjs" in that folder
+build it again.
+
+POE2HTC, the engine and its game data
+  https://github.com/Dboire9/POE2_HTC, version bd38a6ec0b0602672d2edb80e36d5dc6b7f13bc6, AGPL-3.0.
+  Changed for this planner between 28 December 2026 and 31 December 2026, by the patches in build/.
+
+Node.js, planner\node.exe in the zip
+  https://nodejs.org. Its licence, and those of what it's made with, are in Node.txt in the zip's licences folder. It's as its makers signed it.
+
+RePoE, the game's modifiers and texts
+  https://github.com/repoe-fork/poe2, MIT: see MIT.txt here.
+
+Path of Building, the emotions' modifiers in build/emotions.json
+  https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2. Copyright (c) 2016 David Gowor. MIT: see MIT.txt here.
+
+Exiled Exchange 2, which of the trade site's filters goes with which modifier, in engine/engine.mjs
+  https://github.com/Kvan7/Exiled-Exchange-2. Copyright (c) 2020 Alexander Drozdov. MIT: see MIT.txt here.
+
+Alegreya SC and Sofia Sans, the fonts
+  SIL Open Font License 1.1: see web/fonts.
+
+poe2db.tw has the table that says which resistance a Flux makes of another.
+
+The pictures of currency, and the names and texts of the game, belong to Grinding Gear Games. They aren't under any of these licences.
+This isn't made or endorsed by Grinding Gear Games.

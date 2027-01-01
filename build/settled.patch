@@ -1,0 +1,974 @@
+diff --git a/packages/optimizer/src/markovActionTypes.ts b/packages/optimizer/src/markovActionTypes.ts
+index ac52ed2c..1f41ef6c 100644
+--- a/packages/optimizer/src/markovActionTypes.ts
++++ b/packages/optimizer/src/markovActionTypes.ts
+@@ -108,6 +108,8 @@ export type McAction =
+   // caller says starting over is actually possible; a specific Rare in your stash cannot be rebought.
+   | { readonly currency: 'restart'; readonly cost: number };
+ 
++/** What takes something loose off an item, whatever it is. */
++export type Loosener = Extract<McAction, { readonly currency: 'chaos' | 'annul' }>;
+ export type DesecrateAction = Extract<McAction, { readonly currency: 'desecrate' }>;
+ 
+ /** An action bound to a state: what it is, what it costs, and where it lands. */
+@@ -216,6 +218,12 @@ export function pricedStepOf(action: McAction): PricedStep {
+ export const forgemarkCount = (a: Extract<McAction, { readonly currency: 'forgemark' }>): number =>
+   a.markJp + a.markJs + popcount(a.markBlocked);
+ 
++/**
++ * Two marks left closed and then opened come to the same as two opened at once, so rounding picked between them. The longer way
++ * has to gain more than this. It's a ten-thousandth of a mark, too little to show in a cost.
++ */
++const CLOSED_MARK = 1.0001;
++
+ /**
+  * Cost of a single McAction from a price sheet — the same table the linear planner's steps use.
+  *
+@@ -225,7 +233,8 @@ export const forgemarkCount = (a: Extract<McAction, { readonly currency: 'forgem
+ export function actionCostOf(prices: Prices, action: McAction): number {
+   if (action.currency === 'restart') return action.cost;
+   if (action.currency === 'reforge' && !action.orb) return 0;
+-  return stepCost(prices, pricedStepOf(action));
++  const cost = stepCost(prices, pricedStepOf(action));
++  return action.currency === 'mark' ? cost * CLOSED_MARK : cost;
+ }
+ 
+ /**
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index e9c4b0e0..858d1f6b 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -19,6 +19,7 @@ import { alchemyOutcomes } from './markovAlchemy.ts';
+ import type { BoneDraw, Hands } from './markovBone.ts';
+ import { createBone, dealtOntoOneOf, sameHands } from './markovBone.ts';
+ import { createJunk } from './markovJunk.ts';
++import type { Fractured, JunkHeld } from './markovJunk.ts';
+ import type { Siblings } from './markovSiblings.ts';
+ import { ECHOES_OMEN, RULES, cheapestEssenceLevel, essenceLevelOf, markFloorAt, stepIsPriced } from './cost.ts';
+ import type { ActionDef, DesecrateAction, ExaltStrength, McAction } from './markovActionTypes.ts';
+@@ -36,7 +37,7 @@ import { usefulTags } from './markovCatalyst.ts';
+ import type { Landing, Roll, Rolls } from './markovRoll.ts';
+ import { createRolls } from './markovRoll.ts';
+ 
+-export type { ActionDef, ExaltStrength, McAction } from './markovActionTypes.ts';
++export type { ActionDef, ExaltStrength, Loosener, McAction } from './markovActionTypes.ts';
+ export {
+   REACHABLE_FLOORS, actionCostOf, actionPriceParts, allowsAction, forgemarkCount, pricedStepOf,
+ } from './markovActionTypes.ts';
+@@ -112,8 +113,14 @@ export interface ActionSpaceParams {
+   readonly fullSideRules?: boolean;
+   /** The Mark of the Abyssal Lord is in the craft: its mod, and whether an Essence of the Abyss can be bought. */
+   readonly mark?: { readonly id: string; readonly buy: boolean };
++  /** How many removers this class can't use (`ForgeTag.past`). */
++  readonly past?: number;
++  /** The level floor of the marks that fractured its junk. */
++  readonly revealFloor?: number;
+   readonly remover?: {
+     readonly mods: { readonly prefix?: string; readonly suffix?: string };
++    /** All of them, cheapest first. */
++    readonly byPrice?: { readonly prefix: readonly string[]; readonly suffix: readonly string[] };
+     readonly baseLimits: { readonly prefixes: number; readonly suffixes: number };
+   };
+   /** Offer the Orb of Alchemy below Rare (`alchemyOutcomes`): set unless the item holds a fractured mod. */
+@@ -139,6 +146,9 @@ export interface Reroll {
+   readonly refill: (s: McState, floor: number) => Dist;
+ }
+ 
++/** The side whose removers what's fractured can rule out, and how often it rules out none, the first, the first two and so on (`ForgeTag.past`). */
++export interface PastShares { readonly side: 'prefix' | 'suffix' | undefined; readonly shares: readonly number[] }
++
+ /**
+  * Build the action space for one solve. Returns `actionsOf`, which yields every action available in a
+  * given state together with its cost and outcome distribution — the only thing the solver needs.
+@@ -160,6 +170,8 @@ export function createActionSpace(params: ActionSpaceParams): {
+   removalsOf: (s: McState, only?: 'prefix' | 'suffix') => Dist;
+   /** A bone dealt onto an item with room for it. */
+   boneOn: (s: McState, only?: 'prefix' | 'suffix', floor?: number, boss?: DesecrationBossOmen) => BoneDraw | undefined;
++  /** Which side the remover works on, and how often what's fractured on an item like this one rules out none of them, the first, and so on. */
++  pastOf: (s: McState, floor: number) => PastShares;
+ } {
+   const {
+     data, prices, level, pools, list, side, desecratable, policy, bossTargetable, restart,
+@@ -214,9 +226,76 @@ export function createActionSpace(params: ActionSpaceParams): {
+   const suffixOpenIn = (s: McState, into: McRarity = s.rarity): boolean =>
+     sufUsed(s, side) < perSideCap(into, 'suffix', limits);
+ 
++  // The side the essence-cycle loop's Alloy works on (`removerOutcomes` below): the one with the most fractured slots.
++  const removerSide = ((): 'prefix' | 'suffix' | undefined => {
++    const r = params.remover;
++    if (!r || params.fullSideRules === false) return undefined;
++    const lockedOn = (sd: 'prefix' | 'suffix'): number =>
++      (sd === 'prefix' ? r.baseLimits.prefixes - limits.prefixes : r.baseLimits.suffixes - limits.suffixes)
++      + list.filter((t) => t.fractured && t.type === sd).length;
++    const lp = lockedOn('prefix');
++    const ls = lockedOn('suffix');
++    const sd = lp > ls ? 'prefix' : ls > lp ? 'suffix' : undefined;
++    return sd !== undefined && r.mods[sd] !== undefined ? sd : undefined;
++  })();
++  /**
++   * The removers for that side, cheapest first, and the one this class uses: the first that what's fractured doesn't rule out. Priced at
++   * the cheapest whatever is fractured, a Ring with two of them, 0.7c and 14c, played out 6% dearer than planned (2026-12-29).
++   */
++  const removers = (removerSide === undefined ? [] : params.remover!.byPrice?.[removerSide] ?? [params.remover!.mods[removerSide]!])
++    .map((id) => ({ id, families: [...familiesOf(resolveMod(data, id))] }));
++  const remover = removers[params.past ?? 0]?.id;
++  /** The first remover that these fractured families don't rule out, or how many there are. */
++  const firstFree = (families: ReadonlySet<string>): number => {
++    const free = removers.findIndex((r) => !r.families.some((f) => families.has(f)));
++    return free < 0 ? removers.length : free;
++  };
++  const anyJunk = createJunk(data, pools, level, occupiedFamilies((1 << n) - 1, 0, list));
++  /**
++   * What a reveal at this floor can have fractured beside `loose` junk modifiers. It can't have revealed what was there already, and that is taken
++   * to have come from an orb with the same floor: from any level, a Wand with one wanted modifier on it played out 7% dearer than planned (2026-12-29).
++   */
++  const revealed = (sd: 'prefix' | 'suffix', floor: number, count: number, loose: number): JunkHeld[] => {
++    const found = new Map<ReadonlySet<string>, number>();
++    const could = anyJunk.holds(sd, floor, count, false);
++    for (const there of loose > 0 ? anyJunk.holds(sd, floor, loose, false) : [{ families: new Set<string>(), share: 1 }]) {
++      const left = could.filter((h) => ![...h.families].some((f) => there.families.has(f)));
++      const all = left.reduce((sum, h) => sum + h.share, 0);
++      for (const h of left) found.set(h.families, (found.get(h.families) ?? 0) + (there.share * h.share) / all);
++    }
++    const sum = [...found.values()].reduce((a, b) => a + b, 0);
++    return [...found].map(([families, p]) => ({ families, share: p / sum }));
++  };
++  const pastShares = new Map<string, readonly number[]>();
++  /** How often what's fractured rules out no remover, the first, the first two and so on, on an item like this one. */
++  const pastOf = (s: McState, floor: number): readonly number[] => {
++    if (removerSide === undefined || fixedJunk[removerSide] === 0) return [1];
++    const loose = removerSide === 'prefix' ? s.jp : s.js;
++    const known = pastShares.get(`${floor}:${loose}`);
++    if (known) return known;
++    const shares = new Array<number>(removers.length + 1).fill(0);
++    for (const { families, share } of revealed(removerSide, floor, fixedJunk[removerSide], loose)) shares[firstFree(families)]! += share;
++    pastShares.set(`${floor}:${loose}`, shares);
++    return shares;
++  };
++  /**
++   * What's fractured on this class's items, which a roll has to know: it never leaves, and it's what makes the class. A Staff whose +levels
++   * aren't fractured still has them in the pool. Taken for any junk, that one played out 5% dearer than planned (2026-12-29).
++   */
++  const fracturedOn = (sd: 'prefix' | 'suffix'): Fractured['prefix'] => {
++    const count = fixedJunk[sd];
++    if (count === 0) return { count, sets: [] };
++    const all = revealed(sd, params.revealFloor ?? 0, count, 1);
++    if (all.length === 0) return { count: 0, sets: [] };
++    const own = sd === removerSide ? all.filter((h) => firstFree(h.families) === (params.past ?? 0)) : all;
++    const sets = own.length > 0 ? own : all;
++    const sum = sets.reduce((acc, h) => acc + h.share, 0);
++    return { count, sets: sets.map((h) => ({ families: h.families, share: h.share / sum })) };
++  };
++
+   // What the junk on a side takes out of a roll's pool, on average (markovJunk.ts). An item that cannot be
+   // started over on is cleaned and rolled again, so its junk is not the last roll's: `looped`.
+-  const junkOnItem = createJunk(data, pools, level, occupiedFamilies((1 << n) - 1, 0, list));
++  const junkOnItem = createJunk(data, pools, level, occupiedFamilies((1 << n) - 1, 0, list), { prefix: fracturedOn('prefix'), suffix: fracturedOn('suffix') });
+   const looped = (s: McState): boolean => restart === undefined && s.rarity === 'rare';
+   const rolls = params.rolls ?? createRolls({
+     data, pools, level, list, sameSide, junkTakesOut: params.junkFamilies ? junkOnItem.takesOut : undefined, catalysts: params.catalysts,
+@@ -255,7 +334,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+     taken: s.present | s.blocked,
+     junk: { prefix: s.jp + fixedJunk.prefix, suffix: s.js + fixedJunk.suffix },
+     carved: s.flagged === FLAG_JUNK_PREFIX ? 'prefix' : s.flagged === FLAG_JUNK_SUFFIX ? 'suffix' : undefined,
+-    looped: looped(s), refill: refill && looped(s), floor,
++    looped: looped(s), refill, floor,
+     open: { prefix: constrainTo !== 'suffix' && prefixOpenIn(s, into), suffix: constrainTo !== 'prefix' && suffixOpenIn(s, into) },
+     catalyst, ...(reveal === undefined ? {} : { reveal }),
+   });
+@@ -500,17 +579,6 @@ export function createActionSpace(params: ActionSpaceParams): {
+   // of Light's work for a few exalts. Offered only on the side with the most fractured slots, so a craft
+   // never holds two crafted mods (one crafted at a time — the game's rule): `resolveProblem` builds it only
+   // where nothing else lands one on a Rare, and one the item holds already refuses it (`craftedRoom`).
+-  const removerSide = ((): 'prefix' | 'suffix' | undefined => {
+-    const r = params.remover;
+-    if (!r || params.fullSideRules === false) return undefined;
+-    const lockedOn = (sd: 'prefix' | 'suffix'): number =>
+-      (sd === 'prefix' ? r.baseLimits.prefixes - limits.prefixes : r.baseLimits.suffixes - limits.suffixes)
+-      + list.filter((t) => t.fractured && t.type === sd).length;
+-    const lp = lockedOn('prefix');
+-    const ls = lockedOn('suffix');
+-    const sd = lp > ls ? 'prefix' : ls > lp ? 'suffix' : undefined;
+-    return sd !== undefined && r.mods[sd] !== undefined ? sd : undefined;
+-  })();
+   /**
+    * Whether the junk on this side could be what the remover left: the side is full and that's the one thing there to come off, as it
+    * was when the Alloy landed. What's fractured beside it never leaves, so an Alloy's mod is never found any other way.
+@@ -527,7 +595,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+     const mid = decodeState([...removals.keys()][0]!);
+     if (hasDesecrated(mid)) return out; // the one removable mod was not the desecrated one
+     if (!craftedRoom(mid)) return out;
+-    const own = list.findIndex((t) => t.obstacle === true && representative(t).id === params.remover?.mods[sd]); // the one the item started with
++    const own = list.findIndex((t) => t.obstacle === true && representative(t).id === remover); // the one the item started with
+     addTo(out, own >= 0 ? encodeState(mid.present | bit(own), mid.blocked, mid.jp, mid.js, FLAG_NONE, s.rarity)
+       : encodeState(mid.present, mid.blocked, mid.jp + (sd === 'prefix' ? 1 : 0), mid.js + (sd === 'suffix' ? 1 : 0), FLAG_NONE, s.rarity), 1);
+     return out;
+@@ -983,12 +1051,15 @@ export function createActionSpace(params: ActionSpaceParams): {
+         }
+       }
+     }
+-    if (removerSide !== undefined) {
+-      push({ currency: 'perfect-essence', target: params.remover!.mods[removerSide]!, remover: true }, removerOutcomes(s, removerSide));
++    if (removerSide !== undefined && remover !== undefined) {
++      push({ currency: 'perfect-essence', target: remover, remover: true }, removerOutcomes(s, removerSide));
+     }
+     if (restart) push({ currency: 'restart', cost: restart.cost }, restart.dist);
+     return acts;
+   };
+ 
+-  return { actionsOf, removeOutcomes, craftedPositions, addOutcomes: (s, floor, reveal, side) => addOutcomes(s, floor, side, s.rarity, undefined, false, reveal), reroll, rolls, landingsOf, removalsOf: removeOutcomes, boneOn: desecrateDraw };
++  return {
++    actionsOf, removeOutcomes, craftedPositions, addOutcomes: (s, floor, reveal, side) => addOutcomes(s, floor, side, s.rarity, undefined, false, reveal),
++    reroll, rolls, landingsOf, removalsOf: removeOutcomes, boneOn: desecrateDraw, pastOf: (s, floor) => ({ side: removerSide, shares: pastOf(s, floor) }),
++  };
+ }
+diff --git a/packages/optimizer/src/markovForgemark.ts b/packages/optimizer/src/markovForgemark.ts
+index 6ffc2cf7..c4eaf562 100644
+--- a/packages/optimizer/src/markovForgemark.ts
++++ b/packages/optimizer/src/markovForgemark.ts
+@@ -44,7 +44,7 @@ import type { SideLimits } from '../../engine/src/item.ts';
+ import { FORGEMARK_FLOOR } from '../../engine/src/types.ts';
+ import type { CurrencyPolicy, Prices } from './cost.ts';
+ import { RULES, stepIsPriced } from './cost.ts';
+-import type { ActionDef, ActionSpaceParams, ExaltStrength, McAction, Reroll } from './markovActions.ts';
++import type { ActionDef, ActionSpaceParams, ExaltStrength, McAction, PastShares, Reroll } from './markovActions.ts';
+ import { actionCostOf, allowsAction, createActionSpace, pricedStepOf } from './markovActions.ts';
+ import { FRACTURE_MIN_MODS, lockable, locksOn } from './markovFracture.ts';
+ import type { Dist, ForgeTag, McState, McTarget, SideIndex, StateKey } from './markovState.ts';
+@@ -84,6 +84,10 @@ export const FORGEMARK_GRADES: readonly { readonly strength: ExaltStrength; read
+ 
+ /** No mark on what a bone placed. */
+ const NO_BONE = { prefix: 0, suffix: 0 } as const;
++/** From how often what's fractured leaves an item to one remover it gets a class of its own. Under it, it's priced like the one before: each class is work. */
++const PAST_FROM = 0.02;
++type PastOf = (s: McState, floor: number) => PastShares;
++
+ /** At most this many closed marks at once: two dead modifiers is what the streamers' route uses. A pruning, the game has no limit. */
+ const MAX_CLOSED = 2;
+ const keyOfGrade = (g: ExaltStrength): string => FORGEMARK_GRADES.find((x) => x.strength === g)!.key;
+@@ -135,6 +139,8 @@ export function createForgemark(params: ForgemarkParams): {
+   /** On an item with closed marks, or one that could take the first: another mark, or the reforge. */
+   waitingActions: (s: McState) => ActionDef[];
+   classOf: (tag: ForgeTag) => ForgedClass;
++  /** What a move that fractures leads to, with the items nothing can clear kept apart. */
++  apart: (def: ActionDef) => ActionDef;
+ } {
+   const { list, side, limits, twoMarks, mayWait = { prefix: 0, suffix: 0 }, fracturing = false, grades, material, prices, policy, restart, orbBelow, noJunkOn, strands, ...rest } = params;
+   const n = list.length;
+@@ -380,11 +386,11 @@ export function createForgemark(params: ForgemarkParams): {
+   };
+ 
+   let unmarked: Reroll | undefined;
+-  const classes = new Map<string, ForgedClass & { readonly reroll: Reroll }>();
++  const classes = new Map<string, ForgedClass & { readonly reroll: Reroll; readonly pastOf: PastOf }>();
+   /** The space of an item with this many closed marks and nothing fractured. */
+   const closedSpace = (wp: number, ws: number): Reroll => (wp + ws > 0 ? classOf({ fp: 0, fjp: 0, fjs: 0, wp, ws }).reroll
+     : (unmarked ??= createActionSpace({ ...params, encode: params.plain ?? encodeState }).reroll));
+-  const classOf = (tag: ForgeTag): ForgedClass & { readonly reroll: Reroll } => {
++  const classOf = (tag: ForgeTag): ForgedClass & { readonly reroll: Reroll; readonly pastOf: PastOf } => {
+     const id = tagOf(tag);
+     const known = classes.get(id);
+     if (known) return known;
+@@ -392,19 +398,46 @@ export function createForgemark(params: ForgemarkParams): {
+     const more = (sd: 'prefix' | 'suffix'): number => (tag.room === sd ? 1 : 0);
+     const [wp, ws] = [tag.wp ?? 0, tag.ws ?? 0];
+     const { remover: _, ...uncrafted } = params;
+-    const { actionsOf, reroll } = createActionSpace({
+-      ...(tag.room ? uncrafted : params), locked: true, ...(wp + ws > 0 ? { closed: { prefix: wp, suffix: ws, without: (sd) => (sd === 'prefix' ? closedSpace(wp - 1, ws) : closedSpace(wp, ws - 1)) } } : {}),
++    const { actionsOf, reroll, pastOf } = createActionSpace({
++      ...(tag.room ? uncrafted : params), locked: true, ...(tag.past ? { past: tag.past.n } : {}), ...(wp + ws > 0 ? { closed: { prefix: wp, suffix: ws, without: (sd) => (sd === 'prefix' ? closedSpace(wp - 1, ws) : closedSpace(wp, ws - 1)) } } : {}),
+       list: list.map((t, i) => (has(tag.fp, i) ? { ...t, fractured: true } : t)),
+       limits: own,
+       // A Contempt's own modifier never rolls, so it keeps nothing out of the pool.
++      ...(waitGrade ? { revealFloor: FORGEMARK_FLOOR[waitGrade] } : {}),
+       fixedJunk: { prefix: tag.fjp - more('suffix'), suffix: tag.fjs - more('prefix') },
+       encode: (present, blocked, jp, js, flagged, rarity) =>
+         forgedKey(encodeState(present, blocked, jp, js, flagged, rarity), tag),
+     });
+-    const made = { tag, reroll, actionsOf: wp + ws > 0 ? (s: McState) => [...actionsOf(s), ...waitingActions(s)] : actionsOf, limits: own };
++    const made = { tag, reroll, pastOf, actionsOf: wp + ws > 0 ? (s: McState) => [...actionsOf(s), ...waitingApart(s)] : actionsOf, limits: own };
+     classes.set(id, made);
+     return made;
+   };
+ 
+-  return { forgemarkActions, waitingActions, classOf };
++  /**
++   * A move with what it fractures told apart by which remover still works on the item, each into its own class. That's settled once, when the
++   * marks are opened, and then holds for every bone the item sees. Until 2026-12-29 the plan didn't know: a staff with two wanted played out
++   * 34% dearer than planned.
++   */
++  const apart = (def: ActionDef): ActionDef => {
++    const dist: Dist = new Map();
++    const { action } = def;
++    const floor = action.currency === 'forgemark' ? FORGEMARK_FLOOR[action.strength] : action.currency === 'reforge' ? FORGEMARK_FLOOR[waitGrade!] : 0;
++    for (const [key, p] of def.dist) {
++      const { forge, ...s } = decodeState(key);
++      if (forge === undefined || forge.fp < 0 || closedOn(forge) > 0) { addTo(dist, key, p); continue; }
++      const { side: sd, shares } = classOf(forge).pastOf(s, floor);
++      let left = 0;
++      for (let k = shares.length - 1; k >= 0; k--) {
++        left += shares[k]!;
++        if (k > 0 && left < PAST_FROM) continue;
++        if (left > 0) addTo(dist, forgedKey(encodeState(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity), k > 0 ? { ...forge, past: { side: sd!, n: k } } : forge), p * left);
++        left = 0;
++      }
++    }
++    return { ...def, dist };
++  };
++
++  const waitingApart = (s: McState): ActionDef[] => waitingActions(s).map(apart);
++
++  return { forgemarkActions: (s) => forgemarkActions(s).map(apart), waitingActions: waitingApart, classOf, apart };
+ }
+diff --git a/packages/optimizer/src/markovFromItem.ts b/packages/optimizer/src/markovFromItem.ts
+index 06fe39fc..2dc1ced8 100644
+--- a/packages/optimizer/src/markovFromItem.ts
++++ b/packages/optimizer/src/markovFromItem.ts
+@@ -36,7 +36,7 @@ import type { CurrencyPolicy, Prices } from './cost.ts';
+ import { pricesForBase } from './cost.ts';
+ import type { TierTarget } from './optimize.ts';
+ import type { Spare } from './slots.ts';
+-import type { McAction } from './markovActions.ts';
++import type { Loosener, McAction } from './markovActions.ts';
+ import type { FluxUse } from './markovFlux.ts';
+ import type { PolicyEdge, PolicyNode, RouteTable } from './markovRoute.ts';
+ import type { Holding } from './markovStarts.ts';
+@@ -71,6 +71,8 @@ export interface MarkovResult {
+    * `bound`, are then those of the best plan without the omen.
+    */
+   readonly omenUntried?: true;
++  /** The Perfect Essences and Alloys that clear a desecrated modifier on each side, cheapest first, and what frees a real item where a loose modifier keeps them all off. */
++  readonly clearing?: { readonly prefix: readonly string[]; readonly suffix: readonly string[]; readonly loosen?: Loosener };
+   /** What it makes of Fluxes, where one makes a modifier the craft wants (markovFlux.ts). */
+   readonly fluxes?: FluxUse;
+   /** Minimum expected cost (exalt-equivalents) to reach the target under the optimal policy. */
+diff --git a/packages/optimizer/src/markovJunk.ts b/packages/optimizer/src/markovJunk.ts
+index ac207690..ecb71305 100644
+--- a/packages/optimizer/src/markovJunk.ts
++++ b/packages/optimizer/src/markovJunk.ts
+@@ -15,6 +15,10 @@ interface JunkFamily { readonly families: readonly string[]; rolls: number; draw
+ /** Which families a side's junk holds, and how likely that is. */
+ export interface JunkHeld { readonly families: ReadonlySet<string>; readonly share: number }
+ 
++/** How many junk modifiers are fractured on each side, and what they can be. */
++export interface Fractured { readonly prefix: FracturedOn; readonly suffix: FracturedOn }
++interface FracturedOn { readonly count: number; readonly sets: readonly JunkHeld[] }
++
+ export interface Junk {
+   /** The weight to take out of a roll's pool: see `createJunk`. */
+   readonly takesOut: (roll: JunkRoll) => number;
+@@ -37,7 +41,7 @@ export interface JunkRoll {
+   readonly grand: number;
+   /** The item is cleaned and rolled again rather than replaced: see `createJunk`. */
+   readonly looped: boolean;
+-  /** A Chaos Orb's add, onto what its removal left: see `createJunk`. */
++  /** A Chaos Orb's add, onto what its removal left, whether or not the item can be started over on: see `createJunk`. */
+   readonly refill: boolean;
+   /** A Forgemark's reveal: what its marks took off this side and what it has put back: see `leftBy`. */
+   readonly reveal?: Revealed;
+@@ -64,9 +68,11 @@ export interface JunkRoll {
+  * Read as fresh, a Wand whose Increased Mana is 62% of its unwanted weight was priced 8% under what it costs
+  * to play: it holds Increased Mana 42% of the time, and the loop says 40%.
+  *
+- * A Chaos Orb on such an item removes and adds in one go, so the number held never moves. Orb after orb, the families
+- * settle on the product of their weights (each step balances its reverse again), and what a removal LEFT for the new one to
+- * land beside is that product times the weight still outside it (`rest`): the `refill` case.
++ * A Chaos Orb removes and adds in one go, so the number held never moves. Orb after orb, the families settle on the product
++ * of their weights (each step balances its reverse again), and what a removal LEFT for the new one to land beside is that
++ * product times the weight still outside it (`rest`): the `refill` case. That goes for an item that can be started over on
++ * too, since the orbs are used one after another on the same one. Read as fresh, a Staff wanting only fire skill levels
++ * played out 4.8% dearer than planned (2026-12-29).
+  *
+  * `boost`: a catalysed Exalt rolls its tag at several times the weight, so a tagged family on the item takes that much more out.
+  * What the junk IS stays at the plain weights: nothing records that a catalyst put it there. Until 2026-12-30 the plain average was
+@@ -77,10 +83,12 @@ export interface JunkRoll {
+  * orb's, a Perfect Exalt read what a bone left on a Staff as Increased Mana far more often than it was, and the craft 5% low). A desecrated family takes nothing out of an ordinary roll unless the normal pool has
+  * it too. Read as ordinary junk, a bone's miss made the next Exalt look better than it is, and the bone and
+  * Omen of Light loop read 9% low (TODO 41). It is always read as fresh: the Omen of Light removes that one by
+- * name.
++ * name. Beside it, a Chaos Orb's others settle as above (`settledBeside`).
+  */
+ export function createJunk(
+   data: PatchData, pools: ItemBase['pools'], level: number, positionFamilies: ReadonlySet<string>,
++  /** What's fractured on each side and never leaves, as every set of families it can be. It's among the `held` of every question. */
++  fractured?: Fractured,
+ ): Junk {
+   const junkPools = new Map<string, readonly JunkFamily[]>();
+   const familiesOn = (sd: 'prefix' | 'suffix', floor: number, carved: boolean, boost?: JunkRoll['boost']): readonly JunkFamily[] => {
+@@ -179,32 +187,52 @@ export function createJunk(
+   const takesOut = (roll: JunkRoll): number => {
+     const { side, floor, held, carved, grand, boost, reveal } = roll;
+     const looped = roll.looped && !carved;
+-    const refill = looped && roll.refill;
++    const { refill } = roll;
+     const key = `${side}:${floor}:${held}:${carved}:${grand}:${looped}:${refill}:${boost?.tag ?? ''}:${reveal?.marked ?? 0}:${reveal?.landed ?? 0}`;
+     const cached = takenOut.get(key);
+     if (cached !== undefined) return cached;
+     const ordinary = familiesOn(side, floor, false, boost);
+     const first = carved ? familiesOn(side, floor, true, boost) : ordinary;
++    const fixed = fractured?.[side];
++    const count = fixed && held >= fixed.count ? fixed.count : 0;
++    // One average for each set that can be fractured there, then the average of those.
++    const beside = count === 0 ? [{ at: [], share: 1 }] : fixed!.sets.map((f) => ({
++      at: ordinary.flatMap((o, i) => (o.families.some((x) => f.families.has(x)) ? [i] : [])), share: f.share,
++    }));
++    const found = beside.map(({ at, share }) => ({ share, inverse: averageLeft(roll, ordinary, first, looped, held - count, at) }));
++    const seen = found.reduce((s, f) => s + (f.inverse > 0 ? f.share : 0), 0);
++    // Nothing averaged: the side has a single junk family, all of it on the item. The caller caps this at the
++    // side's junk, which is that family.
++    const out = seen > 0 ? grand - seen / found.reduce((s, f) => s + f.share * f.inverse, 0) : grand;
++    takenOut.set(key, out);
++    return out;
++  };
++
++  /** 1 / what's left of a roll's pool, on average, with this many loose junk modifiers beside the fractured families at `at`. 0 where nothing is left. */
++  const averageLeft = (
++    { side, floor, grand, carved, refill, reveal }: JunkRoll, ordinary: readonly JunkFamily[], first: readonly JunkFamily[], looped: boolean, held: number, at: readonly number[],
++  ): number => {
+     let odds = 0;
+     let seen = 0;
+-    const used: number[] = [];
++    const used: number[] = [...at];
++    const start = grand - at.reduce((s, i) => s + ordinary[i]!.rolls, 0);
+     /** How often a looped item holds exactly the families in `used`, up to a constant. */
+     const loopShare = (): number => {
+       let share = 1;
+       for (const i of used) share *= ordinary[i]!.drawn;
+-      if (used.length !== 1) return share;
++      if (used.length !== at.length + 1) return share;
+       let others = 0;
+-      for (let i = 0; i < ordinary.length; i++) if (i !== used[0]) others += ordinary[i]!.drawn;
++      for (let i = 0; i < ordinary.length; i++) if (!used.includes(i)) others += ordinary[i]!.drawn;
+       return share * others;
+     };
+     const draw = (left: number, p: number, rest: number): void => {
+       // Nothing left to draw on: this item offers no such roll, so it says nothing about the odds of one.
+       if (rest <= 0) return;
+-      const pool = used.length === 0 ? first : ordinary;
++      const pool = used.length === at.length ? first : ordinary;
+       let sum = 0;
+       if (left > 0) for (let i = 0; i < pool.length; i++) if (!used.includes(i)) sum += pool[i]!.drawn;
+       if (left === 0 || sum <= 0) {
+-        const share = refill ? used.reduce((s, i) => s * ordinary[i]!.drawn, rest) : looped ? loopShare() : p;
++        const share = refill && !carved ? used.reduce((s, i) => s * ordinary[i]!.drawn, rest) : looped ? loopShare() : p;
+         odds += share / rest;
+         seen += share;
+         return;
+@@ -216,22 +244,41 @@ export function createJunk(
+         used.pop();
+       }
+     };
++    /** What a bone landed stays as it landed, and Chaos Orbs settle the `left` others beside it, every set of them once. */
++    const settledBeside = (from: number, left: number, product: number, rest: number, on: { odds: number; seen: number }): void => {
++      if (rest <= 0) return;
++      if (left === 0) { on.odds += product; on.seen += product * rest; return; }
++      for (let i = from; i < ordinary.length; i++) {
++        if (!used.includes(i)) settledBeside(i + 1, left - 1, product * ordinary[i]!.drawn, rest - ordinary[i]!.rolls, on);
++      }
++    };
++    if (carved && refill && held > 1) {
++      for (let i = 0; i < first.length; i++) {
++        if (used.includes(i)) continue;
++        const on = { odds: 0, seen: 0 };
++        used.push(i);
++        settledBeside(0, held - 1, 1, start - first[i]!.rolls, on);
++        used.pop();
++        if (on.seen <= 0) continue;
++        odds += (first[i]!.drawn * on.odds) / on.seen;
++        seen += first[i]!.drawn;
++      }
++    }
+     const pool = carved ? first : ordinary;
++    // Nothing is fractured before a reveal, so `at` is empty there.
+     if (reveal !== undefined && reveal.marked > 0 && held > reveal.landed && pool.length < 31) {
+       for (const { on, share } of leftBy(side, floor, held, carved, looped, reveal)) {
+-        const rest = on.reduce((sum, i) => sum - pool[i]!.rolls, grand);
++        const rest = on.reduce((sum, i) => sum - pool[i]!.rolls, start);
+         if (rest > 0) { odds += share / rest; seen += share; }
+       }
+-    } else draw(held, 1, grand);
+-    // Nothing averaged: the side has a single junk family, all of it on the item. The caller caps this at the
+-    // side's junk, which is that family.
+-    const out = odds > 0 ? grand - seen / odds : grand;
+-    takenOut.set(key, out);
+-    return out;
++    }
++    if (odds <= 0) draw(held, 1, start); // also where a side has too few families to settle
++    return seen > 0 ? odds / seen : 0;
+   };
+ 
+-  const holds = (side: 'prefix' | 'suffix', floor: number, held: number, looped: boolean): readonly JunkHeld[] => {
+-    const families = familiesOn(side, floor, false);
++  /** Every set of `held` loose junk families there can be, none of them in `besides`. */
++  const looseSets = (side: 'prefix' | 'suffix', floor: number, held: number, looped: boolean, besides: ReadonlySet<string>): readonly JunkHeld[] => {
++    const families = familiesOn(side, floor, false).filter((f) => !f.families.some((x) => besides.has(x)));
+     const n = Math.min(held, families.length);
+     const all = families.reduce((s, f) => s + f.drawn, 0);
+     const found: { families: ReadonlySet<string>; share: number }[] = [];
+@@ -248,5 +295,19 @@ export function createJunk(
+     // One family alone on a looped side: it is all the junk there can be.
+     return found.map((h) => ({ families: h.families, share: sum > 0 ? h.share / sum : 1 / found.length }));
+   };
++
++  const holds = (side: 'prefix' | 'suffix', floor: number, held: number, looped: boolean): readonly JunkHeld[] => {
++    const fixed = fractured?.[side];
++    if (!fixed || fixed.count === 0 || held < fixed.count) return looseSets(side, floor, held, looped, new Set());
++    const found = new Map<string, JunkHeld>();
++    for (const f of fixed.sets) {
++      for (const loose of looseSets(side, floor, held - fixed.count, looped, f.families)) {
++        const families = new Set([...f.families, ...loose.families]);
++        const key = [...families].sort().join('|');
++        found.set(key, { families, share: (found.get(key)?.share ?? 0) + f.share * loose.share });
++      }
++    }
++    return [...found.values()];
++  };
+   return { takesOut, holds };
+ }
+diff --git a/packages/optimizer/src/markovLattice.ts b/packages/optimizer/src/markovLattice.ts
+index 7d7e7f2c..2b83870b 100644
+--- a/packages/optimizer/src/markovLattice.ts
++++ b/packages/optimizer/src/markovLattice.ts
+@@ -191,7 +191,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       if (goalKeys.has(key)) continue;
+       const s = decodeState(key);
+       if (markSideOf(s) !== undefined) continue; // its next move is the bone
+-      const defs = [...(contempt?.(s) ?? []), ...forge.forgemarkActions(s), ...forge.waitingActions(s), ...(fracturing ? fractureActions(s, list, prices, opts.restartCost !== undefined) : [])];
++      const defs = [...(contempt?.(s) ?? []), ...forge.forgemarkActions(s), ...forge.waitingActions(s), ...(fracturing ? fractureActions(s, list, prices, opts.restartCost !== undefined).map(forge.apart) : [])];
+       if (defs.length === 0) continue;
+       forging[i] = defs;
+       for (const def of defs) {
+diff --git a/packages/optimizer/src/markovProblem.ts b/packages/optimizer/src/markovProblem.ts
+index 9055ed64..42b00b2c 100644
+--- a/packages/optimizer/src/markovProblem.ts
++++ b/packages/optimizer/src/markovProblem.ts
+@@ -10,7 +10,7 @@ import type { Prices } from './cost.ts';
+ import { CATALYSING_OMEN, RULES, catalystKey, pricesForBase, stepAvailable } from './cost.ts';
+ import { whittles } from './markovWhittling.ts';
+ import { CATALYST_TIMES, catalystTagsFor, hasCatalystTag, takesCatalysts } from './markovCatalyst.ts';
+-import { cheapestRemover, removerSides } from './removerPick.ts';
++import { removersByPrice, removerSides } from './removerPick.ts';
+ import { essenceFillers } from './essenceFillers.ts';
+ import { noSourceLeft } from './noSource.ts';
+ import { FORGEMARK_GRADES } from './markovForgemark.ts';
+@@ -632,7 +632,7 @@ export function resolveProblem(
+   }
+ 
+   /*
+-   * The essence-cycle loop's remover (markovActions.ts `removerOutcomes`): per side, `cheapestRemover`
++   * The essence-cycle loop's remover (markovActions.ts `removerOutcomes`): per side, `removersByPrice`
+    * (removerPick.ts, shared with the step routes) among the mods of no target's family. Only where
+    * a bone can be spent, and on the sides `removerSides` allows: the move lands a crafted mod, and an item
+    * holds one at a time (`limits.crafted` is never below one).
+@@ -645,15 +645,18 @@ export function resolveProblem(
+   const craftedLater = list.some((t) => !t.obstacle && (representative(t).source === 'perfect_essence' || essenceRivals(data, pools.essence, representative(t)).length > 0));
+   const removable = removerSides(data, start, craftedLater, idxOf);
+   /** `on`: a real item, whose junk rules out a remover of its own family. The lattice doesn't know which junk it has. */
+-  const removerOn = (sd: 'prefix' | 'suffix', on?: ItemState): string | undefined => !removable[sd] ? undefined : cheapestRemover(data, prices, opts.policy,
++  const removersOn = (sd: 'prefix' | 'suffix', on?: ItemState): readonly string[] => !removable[sd] ? [] : removersByPrice(data, prices, opts.policy,
+     pools.essence[sd === 'prefix' ? 'prefixes' : 'suffixes'].filter((id) => !excluded(resolveMod(data, id), listFamilies) && (!on || familyAvailable(data, on, resolveMod(data, id)))),
+     level);
+-  const removerMods = desecratable ? { prefix: removerOn('prefix'), suffix: removerOn('suffix') } : {};
++  const removerOn = (sd: 'prefix' | 'suffix', on: ItemState): string | undefined => removersOn(sd, on)[0];
++  const removers = desecratable ? { prefix: removersOn('prefix'), suffix: removersOn('suffix') } : { prefix: [], suffix: [] };
++  const removerMods = { prefix: removers.prefix[0], suffix: removers.suffix[0] };
+   const remover = removerMods.prefix === undefined && removerMods.suffix === undefined ? undefined : {
+     mods: {
+       ...(removerMods.prefix === undefined ? {} : { prefix: removerMods.prefix }),
+       ...(removerMods.suffix === undefined ? {} : { suffix: removerMods.suffix }),
+     },
++    byPrice: removers,
+     baseLimits: { prefixes: baseLimits.prefixes, suffixes: baseLimits.suffixes },
+   };
+ 
+diff --git a/packages/optimizer/src/markovReadout.ts b/packages/optimizer/src/markovReadout.ts
+index 40bfc9ba..ec192cf8 100644
+--- a/packages/optimizer/src/markovReadout.ts
++++ b/packages/optimizer/src/markovReadout.ts
+@@ -4,11 +4,11 @@
+ // (2026-11-12); see that file's header.
+ 
+ import type { ItemState } from '../../engine/src/types.ts';
+-import { ECHOES_OMEN } from './cost.ts';
+-import type { McAction } from './markovActions.ts';
+-import { actionCostOf } from './markovActions.ts';
++import { ECHOES_OMEN, stepAvailable } from './cost.ts';
++import type { Loosener, McAction } from './markovActions.ts';
++import { actionCostOf, pricedStepOf } from './markovActions.ts';
+ import type { McState, StateKey } from './markovState.ts';
+-import { FLAG_NONE } from './markovState.ts';
++import { decodeState, FLAG_NONE } from './markovState.ts';
+ import type { LocateInfo, RouteTable } from './markovRoute.ts';
+ import { finishesFrom, routeFrom } from './markovRoute.ts';
+ import { startCandidates } from './markovStarts.ts';
+@@ -32,6 +32,7 @@ export function tableFrame(p: McProblem, l: McLattice): TableFrame {
+     ...(magicGoalKey === undefined ? {} : { magicGoalIdx: idxOfState.get(magicGoalKey)! }),
+     restartIdx: idxOfState.get(restartKey)!, canRestart,
+     positions: list.map(idsOf), slotMasks, obstacles: siblings.obstacles,
++    ...(p.remover?.byPrice && allStates.some((k) => decodeState(k).forge?.past) ? { removers: p.remover.byPrice } : {}),
+     locate: {
+       baseId: start.base.id, level,
+       floors: list.map((t) => t.mods.map((m) => m.minIndex)),
+@@ -52,11 +53,15 @@ export function planTable(f: TableFrame, plan: Omit<RouteTable, keyof TableFrame
+     outStart: plan.outStart, outTo: plan.outTo, outProb: plan.outProb,
+     goal: f.goal, goalIdx: f.goalIdx, ...(f.magicGoalIdx === undefined ? {} : { magicGoalIdx: f.magicGoalIdx }), restartIdx: f.restartIdx, canRestart: f.canRestart, rerollAbove: plan.rerollAbove,
+     positions: f.positions, slotMasks: f.slotMasks, obstacles: f.obstacles, locate: f.locate,
++    ...(f.removers ? { removers: f.removers } : {}),
+     ...(f.without ? { without: f.without } : {}),
+     ...(plan.others ? { others: plan.others } : {}),
+   };
+ }
+ 
++/** What takes something loose off an item: the cheapest he has a price for. */
++const LOOSENERS: readonly Loosener[] = [{ currency: 'chaos' }, { currency: 'chaos', strength: 'greater' }, { currency: 'chaos', strength: 'perfect' }, { currency: 'annul' }];
++
+ export function readOut(
+   p: McProblem, l: McLattice, s: McSolved, opts: MarkovOptions, bones: MarkovResult['bones'], fail: Refuse,
+   /** A second pass's plan (markovWhittled.ts, markovOwn.ts): what tells its states apart, the first pass's values, and what it calls a real item. */
+@@ -191,9 +196,12 @@ export function readOut(
+     list, slotMasks, rarities, encode, obstacles: siblings.obstacles.prefix | siblings.obstacles.suffix,
+     valueAt: (key) => { const i = idxOfState.get(key); return i === undefined ? undefined : V[i]; },
+   });
++  // What clears a desecrated modifier, cheapest first, and what to do on a real item where a loose modifier keeps every one of them off.
++  const loosen = LOOSENERS.filter((action) => stepAvailable(prices, opts.policy, pricedStepOf(action))).sort((a, b) => actionCostOf(prices, a) - actionCostOf(prices, b))[0];
++  const clearing = p.remover?.byPrice && { ...p.remover.byPrice, ...(loosen ? { loosen } : {}) };
+   // Played on real items when asked — the replay classifies every item the way `s0` was classified and
+   // asks this very policy what to do, so it can only ever describe the plan the result reports.
+-  const replay = opts.replay && bound === 'exact'
++  const replay = opts.replay && bound === 'exact' && (opts.replay.when?.(V[idxOfState.get(restartKey)!]!) ?? true)
+     ? replayPolicy({
+       data, start, list, idxOf, encode, policy, blocks: siblings.blocks,
+       isGoal: p.isGoal,
+@@ -202,7 +210,7 @@ export function readOut(
+       ...(opts.fillOnFinish ? { finishCost: (item: ItemState) =>
+         ((baseLimits.prefixes - item.prefixes.length) + (baseLimits.suffixes - item.suffixes.length)) * exaltPrice! } : {}),
+       costOf: (a) => actionCostOf(prices, a),
+-      removerOn: p.removerOn,
++      removerOn: p.removerOn, ...(loosen ? { loosen } : {}), ...(p.remover?.byPrice ? { removers: p.remover.byPrice } : {}),
+       ...(banded ? { bandedKey: banded.keyOf } : {}),
+       ...(p.catalysts ? { catalystTimes: p.catalysts.times } : {}), ...(p.mark ? { marks: true } : {}),
+       // An omened Desecration rerolls where the plan does, at the line the table records.
+@@ -224,6 +232,7 @@ export function readOut(
+     expectedCost: startCost, feasible: true, converged, bound, nodes, edges, policy,
+     ...(bones ? { bones } : {}),
+     ...(p.fluxes ? { fluxes: p.fluxes } : {}),
++    ...(clearing ? { clearing } : {}),
+     ...(bare !== undefined ? { bareCost: bare } : {}),
+     ...(holdings.length > 0 ? { holdings } : {}),
+     // A CEILING's plan too (`bound: 'upper'`, a from-white craft that stopped early): phase B descends from
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 4261a181..7d1c6dd3 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -23,11 +23,11 @@ import {
+ } from '../../engine/src/probability.ts';
+ import { limitsOf, sideLimit, withMark, withRoom } from '../../engine/src/item.ts';
+ import { hasCatalystTag } from './markovCatalyst.ts';
+-import type { McAction } from './markovActions.ts';
++import type { Loosener, McAction } from './markovActions.ts';
+ import { RULES, markFloorAt } from './cost.ts';
+ import { FRACTURE_MIN_MODS } from './markovFracture.ts';
+ import type { McState, McTarget, StateEncoder, StateKey } from './markovState.ts';
+-import { BRICK_KEY, bit, classifyStart, decodeState, encodeState as encodeStateRaw, forgedKey, isBrick } from './markovState.ts';
++import { BRICK_KEY, bit, classifyStart, closedOn, decodeState, encodeState as encodeStateRaw, forgedKey, isBrick } from './markovState.ts';
+ import { mulberry32 } from './simulate.ts';
+ 
+ /**
+@@ -42,6 +42,12 @@ export type WatchMod = string | { readonly id: string; readonly min?: number; re
+ export interface ReplayOptions {
+   /** How many crafts to play. */
+   readonly runs: number;
++  /** The item to play from, if it isn't the plan's own start. Starting over goes back to the plan's. */
++  readonly from?: ItemState;
++  /** What a craft goes on to cost once it starts over, one of these each time, and it ends there. Absent, it plays on from its start for `restartCost`. */
++  readonly overCosts?: readonly number[];
++  /** Play it out only if what the plan costs passes this. Absent, always. */
++  readonly when?: (cost: number) => boolean;
+   /** Seed for the dice, so a result can be reproduced. Default 1. */
+   readonly seed?: number;
+   /** Sets of mods to watch for — a single mod, or a combination that has to be on the item together. */
+@@ -160,6 +166,10 @@ export interface ReplayContext {
+   readonly costOf: (a: McAction) => number;
+   /** The remover to play on this side of a real item: the plan's own can be of a family its junk already holds. */
+   readonly removerOn?: (side: AffixType, on: ItemState) => string | undefined;
++  /** What takes a loose modifier off that keeps every remover away. Absent, the craft may spend nothing that does. */
++  readonly loosen?: Loosener;
++  /** All of them for each side, cheapest first, as the plan's classes count them (`ForgeTag.past`). */
++  readonly removers?: { readonly prefix: readonly string[]; readonly suffix: readonly string[] };
+   /** The solved value of a state — what finishing from it still costs. Only the `sell` rule reads it. */
+   readonly valueOf?: (key: StateKey) => number | undefined;
+   /** What a fresh base costs, when the craft may start over. Only the `sell` rule reads it. */
+@@ -180,7 +190,7 @@ export interface ReplayContext {
+ }
+ 
+ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayReport {
+-  const { data, start, list, idxOf, blocks, encode, policy, isGoal, costOf, removerOn, finishCost, valueOf, restartCost, reroll, catalystTimes, bandedKey, marks = false } = ctx;
++  const { data, start, list, idxOf, blocks, encode, policy, isGoal, costOf, removerOn, loosen, removers, finishCost, valueOf, restartCost, reroll, catalystTimes, bandedKey, marks = false } = ctx;
+   const runs = Math.max(1, Math.floor(opts.runs));
+   const rng = mulberry32(opts.seed ?? 1);
+   const maxActions = opts.maxActions ?? 1_000_000;
+@@ -221,7 +231,27 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+   const vials = [...policy.values()].some((a) => a.currency === 'bloodvial');
+   const stateOf = (item: ItemState): McState => {
+     const s = classifyStart(data, item, list, idxOf, blocks, forging || vials, marks);
+-    return vials && s.forge ? decodeState(BRICK_KEY) : s;
++    return vials && s.forge ? decodeState(BRICK_KEY) : inItsClass(s, item);
++  };
++  const pasts = new Map<string, number>();
++  /** The same state in the class for what's fractured on the item, where the plan has one (`apart` in markovForgemark.ts). */
++  const inItsClass = (s: McState, item: ItemState): McState => {
++    if (!removers || s.forge === undefined || isBrick(s) || s.forge.room !== undefined || closedOn(s.forge) > 0) return s;
++    const [prefixes, suffixes] = [item.prefixes, item.suffixes].map((mods) => mods.filter((p) => p.fractured === true)) as [PlacedMod[], PlacedMod[]];
++    if (prefixes.length === suffixes.length) return s;
++    const [side, locked] = prefixes.length > suffixes.length ? ['prefix', prefixes] as const : ['suffix', suffixes] as const;
++    const id = locked.map((p) => p.modId).join();
++    let n = pasts.get(id);
++    if (n === undefined) {
++      const free = removers[side].findIndex((r) => familyAvailable(data, { ...item, prefixes, suffixes }, resolveMod(data, r)));
++      n = free < 0 ? removers[side].length : free;
++      pasts.set(id, n);
++    }
++    for (; n > 0; n--) {
++      const there: McState = { ...s, forge: { ...s.forge, past: { side, n } } };
++      if (policy.has(keyOf(there, item))) return there;
++    }
++    return s;
+   };
+   const keyOf = (s: McState, item: ItemState): StateKey => bandedKey?.(s, item) ?? (s.forge === undefined
+     ? encode(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity)
+@@ -537,7 +567,8 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+ 
+   /**
+    * The plan's move, with another remover where the item can't take that one. It only clears the desecrated mod's slot, so any will do.
+-   * Where every one's family is locked on the item already, which the plan can't see, there is no way on: it is started over.
++   * Where every one's family is on the item already, a Chaos Orb (or an Annulment) can take the one in the way off, unless it's fractured.
++   * That was too rare for a class of its own, and the item is started over.
+    */
+   const playable = (action: McAction | undefined, item: ItemState): McAction | undefined => {
+     if (action?.currency !== 'perfect-essence' || !action.remover) return action;
+@@ -545,7 +576,10 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     const named = resolveMod(data, action.target);
+     if (familyAvailable(data, left, named)) return action;
+     const other = removerOn?.(named.type, left);
+-    return other !== undefined ? { ...action, target: other } : restartCost === undefined ? action : { currency: 'restart', cost: restartCost };
++    if (other !== undefined) return { ...action, target: other };
++    const lockedOnly = { ...item, prefixes: item.prefixes.filter((p) => p.fractured), suffixes: item.suffixes.filter((p) => p.fractured) };
++    if (loosen && (familyAvailable(data, lockedOnly, named) || removerOn?.(named.type, lockedOnly) !== undefined)) return loosen;
++    return restartCost === undefined ? action : { currency: 'restart', cost: restartCost };
+   };
+ 
+   const holds = (item: ItemState, w: { readonly id: string; readonly min?: number; readonly max?: number }): boolean => {
+@@ -639,7 +673,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+       shown = done;
+       opts.onProgress(done);
+     }
+-    let item = start;
++    let item = opts.from ?? start;
+     let cost = 0;
+     let got = 0;
+     let moves = 0;
+@@ -680,6 +714,12 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+       // The clock, read every 4,096 moves: a craft of millions of them is seconds on its own.
+       if ((moves & 4095) === 0 && played < MIN_RUNS && Date.now() > giveUpAt) return { ok: false, reason: tooLong(moves) };
+       moveCount.set(action.currency, (moveCount.get(action.currency) ?? 0) + 1);
++      if (action.currency === 'restart' && opts.overCosts) {
++        const rest = opts.overCosts[Math.floor(rng() * opts.overCosts.length)]!;
++        cost += rest;
++        tally(action, rest);
++        break;
++      }
+       let extra = 0;
+       let next: ItemState | 'nothing-rolls' | undefined;
+       if (action.currency === 'desecrate') {
+diff --git a/packages/optimizer/src/markovRoute.ts b/packages/optimizer/src/markovRoute.ts
+index 2006fdd0..9f24091d 100644
+--- a/packages/optimizer/src/markovRoute.ts
++++ b/packages/optimizer/src/markovRoute.ts
+@@ -67,6 +67,9 @@ export interface PolicyNode {
+     readonly brick?: true;
+     /** The side a Contempt made room on (markovContempt.ts). Its own modifier is among the junk of the other. */
+     readonly room?: 'prefix' | 'suffix';
++    /** What clears a bone's modifier and can't here, because of what's fractured, and what does it then: nothing where that's absent (`ForgeTag.past`). */
++    readonly ruledOut?: readonly string[];
++    readonly stillWorks?: string;
+   };
+   /** Closed Forgemarks on each side (`marksWait`): nothing is fractured until the reforge opens them. */
+   readonly closed?: { readonly prefixes: number; readonly suffixes: number };
+@@ -214,6 +217,8 @@ export interface RouteTable {
+   readonly slotMasks: readonly number[];
+   /** Which positions are obstacles, not targets (markovSiblings.ts). */
+   readonly obstacles: ObstacleMasks;
++  /** What clears a bone's modifier on each side, cheapest first (`ForgeTag.past` counts them). */
++  readonly removers?: { readonly prefix: readonly string[]; readonly suffix: readonly string[] };
+   /** What it takes to place a real item in this table — see `LocateInfo` (markovLocate.ts). */
+   readonly locate: LocateInfo;
+   /**
+@@ -378,6 +383,10 @@ function tableReader(t: RouteTable, endsAtRestart: boolean) {
+     if (d < 0) { d = distanceToGoal(decodeState(t.keys[i]!), t.slotMasks, obstacleMask); depthMemo[i] = d; }
+     return d;
+   };
++  const clearing = (past: NonNullable<McState['forge']>['past']): { ruledOut?: readonly string[]; stillWorks?: string } => {
++    const all = past && t.removers?.[past.side];
++    return all ? { ruledOut: all.slice(0, past.n), ...(all[past.n] === undefined ? {} : { stillWorks: all[past.n]! }) } : {};
++  };
+   const named = (mask: number): (readonly string[])[] => t.positions.filter((_, i) => has(mask, i));
+ 
+   /** The entries of `at` for the positions of a mask, in `named`'s order. */
+@@ -406,7 +415,7 @@ function tableReader(t: RouteTable, endsAtRestart: boolean) {
+       ...((st.present & obstacleMask) !== 0 ? { obstacles: named(st.present & obstacleMask) } : {}),
+       junkPrefixes: st.jp, junkSuffixes: st.js, rarity: st.rarity, ...levelsAt(st),
+       ...(closedOn(st.forge) > 0 ? { closed: { prefixes: st.forge!.wp ?? 0, suffixes: st.forge!.ws ?? 0 } } : st.forge ? { fractured: st.forge.fp < 0 ? { mods: [], junkPrefixes: 0, junkSuffixes: 0, brick: true as const }
+-        : { mods: named(st.forge.fp), junkPrefixes: st.forge.fjp, junkSuffixes: st.forge.fjs, ...(st.forge.room ? { room: st.forge.room } : {}) } } : {}),
++        : { mods: named(st.forge.fp), junkPrefixes: st.forge.fjp, junkSuffixes: st.forge.fjs, ...(st.forge.room ? { room: st.forge.room } : {}), ...clearing(st.forge.past) } } : {}),
+       ...flagFieldsOf(st, t.positions, t.obstacles),
+       isStart, isGoal, ...(isRestart ? { isRestart: true as const } : {}),
+       depth: depthOf(i), expectedCost: t.value[i] ?? Infinity,
+diff --git a/packages/optimizer/src/markovState.ts b/packages/optimizer/src/markovState.ts
+index cc42cb12..8ab6d3cd 100644
+--- a/packages/optimizer/src/markovState.ts
++++ b/packages/optimizer/src/markovState.ts
+@@ -219,13 +219,18 @@ export interface ForgeTag {
+   /** Closed Forgemarks on each side: nothing is fractured yet, and each keeps its slot (`waiting` in markovForgemark.ts). */
+   readonly wp?: number;
+   readonly ws?: number;
++  /**
++   * How many of the removers for the side it fills most what's fractured rules out, cheapest first, up to the one that still works: all of
++   * them, and nothing takes a bone's modifier off there (`apart` in markovForgemark.ts). Absent: none.
++   */
++  readonly past?: { readonly side: 'prefix' | 'suffix'; readonly n: number };
+ }
+ 
+ /** How many closed Forgemarks an item carries. */
+ export const closedOn = (tag: ForgeTag | undefined): number => (tag?.wp ?? 0) + (tag?.ws ?? 0);
+ 
+ /** A tag as its key spells it. */
+-export const tagOf = (tag: ForgeTag): string => `${tag.fp}.${tag.fjp}.${tag.fjs}${closedOn(tag) > 0 ? `.0.${tag.wp ?? 0}.${tag.ws ?? 0}` : tag.room === undefined ? '' : tag.room === 'prefix' ? '.1' : '.2'}`;
++export const tagOf = (tag: ForgeTag): string => `${tag.fp}.${tag.fjp}.${tag.fjs}${closedOn(tag) > 0 ? `.0.${tag.wp ?? 0}.${tag.ws ?? 0}` : tag.past ? `.${2 * tag.past.n + (tag.past.side === 'prefix' ? 1 : 2)}` : tag.room === undefined ? '' : tag.room === 'prefix' ? '.1' : '.2'}`;
+ 
+ /** The key of `base` (an `encodeState` key) on an item a reveal forged as `tag`. */
+ export const forgedKey = (base: StateKey, tag: ForgeTag): StateKey =>
+@@ -283,7 +288,7 @@ export const decodeState = (k: StateKey): McState => {
+     present: f[0]!, blocked: f[1]!, jp: f[2]!, js: f[3]!, flagged: f[4]!, rarity: RARITY_BY_CODE[f[5]!]!,
+   };
+   if (seen) return { ...base, seen: { at: f[6]!, p: f[7]!, s: f[8]! } };
+-  return at < 6 ? base : { ...base, forge: { fp: f[6]!, fjp: f[7]!, fjs: f[8]!, ...(f[9] ? { room: f[9] === 1 ? 'prefix' as const : 'suffix' as const } : {}), ...(f[10] || f[11] ? { wp: f[10]!, ws: f[11]! } : {}) } };
++  return at < 6 ? base : { ...base, forge: { fp: f[6]!, fjp: f[7]!, fjs: f[8]!, ...(f[9]! > 2 ? { past: { side: f[9]! % 2 === 1 ? 'prefix' as const : 'suffix' as const, n: (f[9]! - 1) >> 1 } } : f[9] ? { room: f[9] === 1 ? 'prefix' as const : 'suffix' as const } : {}), ...(f[10] || f[11] ? { wp: f[10]!, ws: f[11]! } : {}) } };
+ };
+ 
+ /** A state's key — `encodeState` on its fields, with its forge or band suffix when it carries one. */
+diff --git a/packages/optimizer/src/removerPick.ts b/packages/optimizer/src/removerPick.ts
+index 60d18fc2..1faf0a88 100644
+--- a/packages/optimizer/src/removerPick.ts
++++ b/packages/optimizer/src/removerPick.ts
+@@ -25,17 +25,17 @@ export function removerSides(
+ }
+ 
+ /**
+- * The cheapest priced and allowed Perfect Essence or Alloy mod among `ids` (one side of a base's essence
++ * Every priced and allowed Perfect Essence or Alloy mod, cheapest first, among `ids` (one side of a base's essence
+  * pool, already without the wanted ones) that the item level allows. A tie keeps the first in pool order.
+  * Never the Mark of the Abyssal Lord: the bone after it is not the plain bone the loop prices (`markOutcomes` plays it).
+  * Never one whose mod lands fractured (Essence of the Breach): the next bone could not take it off.
+  * Never one that picks its mod at random (Essence of the Infinite, Potent Liquid Ferocity): the loop's next bone replaces the mod BY NAME,
+  * and one that picks a side takes nothing off this one half the time.
+  */
+-export function cheapestRemover(
++export function removersByPrice(
+   data: PatchData, prices: Prices, policy: CurrencyPolicy | undefined, ids: readonly string[], level: number,
+-): string | undefined {
+-  let best: { id: string; cost: number } | undefined;
++): readonly string[] {
++  const found: { id: string; cost: number }[] = [];
+   const pool = { prefixes: ids, suffixes: ids }; // one side's ids: a mod's rivals share its side
+   for (const id of ids) {
+     const m = data.mods.get(id);
+@@ -43,8 +43,10 @@ export function cheapestRemover(
+     if (essenceRivals(data, pool, m).length > 0) continue;
+     const step: PricedStep = { currency: 'perfect-essence', add: id };
+     if (!stepAvailable(prices, policy, step)) continue;
+-    const cost = stepCost(prices, step);
+-    if (!best || cost < best.cost) best = { id, cost };
++    found.push({ id, cost: stepCost(prices, step) });
+   }
+-  return best?.id;
++  return found.sort((a, b) => a.cost - b.cost).map(({ id }) => id);
+ }
++
++/** The cheapest of them. */
++export const cheapestRemover = (...of: Parameters<typeof removersByPrice>): string | undefined => removersByPrice(...of)[0];
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index fae2716c..79c3d83d 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -836,6 +836,7 @@ export function mapMarkov(
+     ...(res.withoutBones ? { withoutBones: true as const } : {}),
+     ...(res.omenUntried ? { omenUntried: true as const } : {}),
+     ...(res.fluxes ? { fluxes: res.fluxes } : {}),
++    ...(res.clearing ? { clearing: res.clearing } : {}),
+   };
+ }
+ 
+diff --git a/src/lib/engineTypes.ts b/src/lib/engineTypes.ts
+index 45f0359d..0c3d0bb9 100644
+--- a/src/lib/engineTypes.ts
++++ b/src/lib/engineTypes.ts
+@@ -396,6 +396,8 @@ export interface EnginePolicyNode {
+     readonly mods: readonly string[]; readonly junkPrefixes: number; readonly junkSuffixes: number; readonly brick?: true;
+     /** A Potent Liquid Contempt made room for one more on this side. Its own modifier is among the junk of the other. */
+     readonly room?: 'prefix' | 'suffix';
++    /** What clears a bone's modifier and can't here, because of what's fractured (mod ids, cheapest first), and what does it then: nothing where that's absent. */
++    readonly ruledOut?: readonly string[]; readonly stillWorks?: string;
+   };
+   /** Set when the mod a Desecration placed is one of your TARGETS — its text. Blocks re-desecrating
+    *  just the same, which is why keeping it can cost more than it looks. */
+@@ -523,6 +525,8 @@ export interface EngineMarkovResult {
+   readonly twinsUntried?: true;
+   /** What the plan makes of Fluxes. See MarkovResult.fluxes. */
+   readonly fluxes?: FluxUse;
++  /** What clears a desecrated modifier, by side. See MarkovResult.clearing. */
++  readonly clearing?: { readonly prefix: readonly string[]; readonly suffix: readonly string[]; readonly loosen?: { readonly currency: 'chaos' | 'annul'; readonly strength?: 'greater' | 'perfect' } };
+   /** Average cost under the optimal policy. */
+   readonly expectedCost: number;
+   /** False when value iteration hit its sweep cap instead of converging — then `expectedCost` is a
+diff --git a/src/lib/solve.ts b/src/lib/solve.ts
+index af976f41..8ddb7ddb 100644
+--- a/src/lib/solve.ts
++++ b/src/lib/solve.ts
+@@ -18,6 +18,7 @@ import type {
+   AltTargetInput, EngineAlternatives, EngineMarkovResult, EngineMethodBest, EngineMethodResult, EnginePriceBasis,
+   EngineFirstMoves, EngineResult, EngineWholePlan, ExistingItem, Method, TargetInput,
+ } from './engineTypes.ts';
++import { buildItemState } from './engineMap.ts';
+ import { FOUND_BASE_WEIGHT, FOUND_PRICES } from '../../packages/optimizer/src/foundPrices.ts';
+ import type { BoneFreeOptions } from '../../packages/optimizer/src/markovBoneFree.ts';
+ import type { MarkovProgress, WatchMod } from '../../packages/optimizer/src/markovFromItem.ts';
+@@ -43,6 +44,12 @@ interface ExcludingRequest {
+   readonly playOut?: boolean | number;
+   /** For a `playOut` that's a number: how long it may take all the same, in milliseconds. */
+   readonly playOutMillis?: number;
++  /** Play it out from this item instead of the white base the plan is for. No replay where the plan never meets such an item. */
++  readonly playFrom?: ExistingItem;
++  /** What a craft played out goes on to cost once it starts over (`ReplayOptions.overCosts`). */
++  readonly playOver?: readonly number[];
++  /** For a held item: play it out only if what the plan costs passes this (`ReplayOptions.when`). */
++  readonly playWhen?: (cost: number) => boolean;
+   /**
+    * Price-sheet keys for currencies and omens the player doesn't have ('chaos_perfect',
+    * 'OmenofLight', …). An array, not a Set, so the worker message is plainly structured-clone-safe;
+@@ -530,6 +537,7 @@ export function runSolve(loaded: Engine, req: SolveRequest, onProgress?: (p: Sol
+     };
+     const mdpReport = onProgress ? { onProgress: stage(again ? 0.3 : 0, 1, playsWhittling(eng, req.item.baseId, policy)) } : {};
+     const playOut = req.playOut ? { replay: {
++      ...(req.playOver ? { overCosts: req.playOver } : {}), ...(req.playWhen ? { when: req.playWhen } : {}),
+       ...plays, seed: 1, watch: [],
+       onProgress: (fraction: number): void => onProgress?.({ phase: 'playout', fraction: within([mdpSpan[1], ITEM_MDP[1]], fraction, 1) }),
+     } } : {};
+@@ -664,6 +672,8 @@ export function runSolve(loaded: Engine, req: SolveRequest, onProgress?: (p: Sol
+   const model = markovOrReason(() => optimizeItemMarkov(sheet, mdpItem, req.targets, spared(withSweepLimit(withPolicy({
+     ...(watch ? { replay: {
+       ...(req.watch ? { runs: REPLAY_RUNS, maxMillis: REPLAY_MILLIS } : plays), seed: 1, watch,
++      ...(req.playFrom ? { from: buildItemState(eng.data, req.playFrom) } : {}),
++      ...(req.playOver ? { overCosts: req.playOver } : {}),
+       ...(req.sell?.some((p) => p > 0) ? { sell: req.sell, ...(missSells ? { replaceCost: baseCost } : {}) } : {}),
+       onProgress: (fraction: number): void => replayProgress(fraction, 1),
+     } } : {}),

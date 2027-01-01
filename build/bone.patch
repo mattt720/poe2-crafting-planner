@@ -1,0 +1,191 @@
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index 45406e32..3a4ecee9 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -58,6 +58,8 @@ export const RULES = {
+   breachOnFractured: false,
+   /** A finished item has nothing fractured on it that nobody asked for. A Hide or a Fracturing Orb that leaves something like that means starting over. */
+   noFracturedJunk: false,
++  /** With a Necromancy omen, a bone takes a modifier off that side when it's full, and lands there. Off: such a bone isn't used on a full side. */
++  boneOnFullSide: true,
+   /**
+    * Potent Liquid Contempt (markovContempt.ts). Absent, it is never used. `gives`: its two modifiers, by the side each makes room on.
+    * `prefixRoom`: how often it's the one for prefixes. `anyOthers`: whether the finished jewel may hold modifiers nobody asked for.
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index 15eccb7f..116dfe11 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -526,6 +526,12 @@ export function createActionSpace(params: ActionSpaceParams): {
+   const dealBone = createBone({
+     data, pools, level, list, blocks, junkHolds: params.junkFamilies ? junkOnItem.holds : undefined,
+   });
++  /**
++   * By position: the others that share a family with it. Something that would block a position whose family is on the item already
++   * is junk to it, as it is to an Exalted Orb (markovRoll.ts): there's no state for both. A Bow's "increased Attack Speed while your
++   * Companion is in your Presence" is of two families, and one modifier of each can be on the item at once.
++   */
++  const kin = list.map((t, i) => list.reduce((m, o, j) => (j !== i && familiesOf(representative(o)).some((f) => familiesOf(representative(t)).includes(f)) ? m | bit(j) : m), 0));
+   const desecrateDraw = (s: McState, constrainTo?: 'prefix' | 'suffix', floor = 0, boss?: DesecrationBossOmen): BoneDraw | undefined => {
+     if (!desecratable || hasDesecrated(s)) return undefined; // an item holds at most one desecrated mod
+     return dealBone({
+@@ -534,7 +540,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+       open: { prefix: constrainTo !== 'suffix' && prefixOpenIn(s), suffix: constrainTo !== 'prefix' && suffixOpenIn(s) },
+     }, (card, sd) => {
+       const i = card >> 1;
+-      return i >= n ? encodeState(s.present, s.blocked, sd === 'prefix' ? s.jp + 1 : s.jp, sd === 'suffix' ? s.js + 1 : s.js, flagJunkSide(sd), s.rarity)
++      return i >= n || (card % 2 === 1 && ((s.present | s.blocked) & kin[i]!) !== 0) ? encodeState(s.present, s.blocked, sd === 'prefix' ? s.jp + 1 : s.jp, sd === 'suffix' ? s.js + 1 : s.js, flagJunkSide(sd), s.rarity)
+         : card % 2 === 0 ? encodeState(s.present | bit(i), s.blocked, s.jp, s.js, flagTarget(i), s.rarity)
+           : encodeState(s.present, s.blocked | bit(i), s.jp, s.js, flagTarget(i), s.rarity);
+     });
+@@ -544,9 +550,9 @@ export function createActionSpace(params: ActionSpaceParams): {
+    * A bone on a FULL side REPLACES (the maintainer's ruling, 2026-12-21; plan.ts's desecrate `remove`): with
+    * a Necromancy omen and that side full, or with none and the whole item full, it first removes a mod there
+    * uniformly among the non-fractured, then draws onto what is left. The three offers are drawn AFTER the
+-   * removal, from that one item. Not offered where the removal could take something wanted and could take
+-   * something else (a pruning): the player would throw the offers back by another line for each. Where the
+-   * draw has room it is the plain draw, unchanged.
++   * removal, from that one item. Where the removal could take something wanted, or something that's in its way,
++   * and could take something else, there's no Omen of Abyssal Echoes with it: the player would throw the offers
++   * back by another line for each. Where the draw has room it is the plain draw, unchanged.
+    */
+   const obstacleBits = list.reduce((m, t, i) => (t.obstacle ? m | bit(i) : m), 0);
+   const wantedFamilies = new Set(list.flatMap((t) => (t.obstacle ? [] : t.mods.flatMap(({ mod }) => familiesOf(mod)))));
+@@ -556,7 +562,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+     const draws: [BoneDraw, number][] = [];
+     const wanted = (m: McState): number => m.present & ~obstacleBits;
+     const mids = [...removals.keys()].map(decodeState);
+-    if (mids.some((m) => wanted(m) !== wanted(mids[0]!))) return undefined;
++    const risky = mids.some((m) => wanted(m) !== wanted(mids[0]!));
+     for (const [key, p] of removals) {
+       const got = draw(decodeState(key));
+       if (got === undefined) return undefined;
+@@ -564,14 +570,14 @@ export function createActionSpace(params: ActionSpaceParams): {
+     }
+     if (draws.length === 0) return undefined;
+     const inTheWay = (m: McState): string => `${m.blocked}|${m.present & blockers}`;
+-    return { ...dealtOntoOneOf(draws), apart: mids.some((m) => inTheWay(m) !== inTheWay(mids[0]!)) };
++    return { ...dealtOntoOneOf(draws), apart: risky || mids.some((m) => inTheWay(m) !== inTheWay(mids[0]!)) };
+   };
+   const replacing = (s: McState, constrainTo: 'prefix' | 'suffix' | undefined, draw: (mid: McState) => BoneDraw | undefined): BoneDraw | undefined => {
+     if (!desecratable || hasDesecrated(s)) return undefined;
+     const full = constrainTo === 'prefix' ? !prefixOpenIn(s)
+       : constrainTo === 'suffix' ? !suffixOpenIn(s) : !prefixOpenIn(s) && !suffixOpenIn(s);
+     if (!full) return draw(s);
+-    if (params.fullSideRules === false) return undefined;
++    if (params.fullSideRules === false || (constrainTo !== undefined && !RULES.boneOnFullSide)) return undefined;
+     return overRemovals(removeOutcomes(s, constrainTo), draw);
+   };
+   const desecrateOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix', floor = 0, boss?: DesecrationBossOmen): BoneDraw | undefined =>
+diff --git a/packages/optimizer/src/markovFromItem.ts b/packages/optimizer/src/markovFromItem.ts
+index 2dc1ced8..ea16b7b1 100644
+--- a/packages/optimizer/src/markovFromItem.ts
++++ b/packages/optimizer/src/markovFromItem.ts
+@@ -437,14 +437,15 @@ export function boneRole(
+   const prices = pricesForBase(rawPrices, start.base);
+   // None of it matters if the player has excluded the currency: with no Desecration in the action space
+   // nothing can ever set the flag, so enumerating the axis is pure cost. Checked here rather than left
+-  // to `allowsAction`, which prunes ACTIONS and cannot shrink the lattice.
++  // to `allowsAction`, which prunes ACTIONS and cannot shrink the lattice. Unless the item has a bone's modifier on it
++  // already: then its flag is set from the start, and a lattice without the axis has no state for the item itself.
+   const allowed = BONE_KEYS.some((k) => !policy?.excluded.has(k));
+   const priced = BONE_KEYS.some((k) => prices.currency[k] !== undefined && !policy?.excluded.has(k));
+   // A mod a bone placed is on the held item exactly when `classifyStart` will flag one — read off the
+   // item itself. A merged slot shares one source, so the targets as named answer for the merged list.
+-  const needs = targets.some((t) => data.mods.get(t.modId)?.source === 'desecrated')
+-    || [...start.prefixes, ...start.suffixes].some((p) => p.desecrated === true || data.mods.get(p.modId)?.source === 'desecrated');
+-  if (!allowed || !(needs || priced)) return undefined;
++  const onItem = [...start.prefixes, ...start.suffixes].some((p) => p.desecrated === true || data.mods.get(p.modId)?.source === 'desecrated');
++  const needs = onItem || targets.some((t) => data.mods.get(t.modId)?.source === 'desecrated');
++  if (!(allowed ? needs || priced : onItem)) return undefined;
+   return needs ? 'required' : 'optional';
+ }
+ 
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index 75802428..8434bd37 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -19,7 +19,7 @@ import { REROLL_NOTE } from './stepWords.ts';
+ import { ANY_RESISTANCE, areElementalResistances } from './modGroups.ts';
+ import { FRACTURING_ORB } from './policyPath.ts';
+ import type { ReplayResult } from '../../packages/optimizer/src/markovReplay.ts';
+-import type { RouteTable } from '../../packages/optimizer/src/markovRoute.ts';
++import type { LocateInfo, RouteTable } from '../../packages/optimizer/src/markovRoute.ts';
+ import { stepFrom } from '../../packages/optimizer/src/markovRoute.ts';
+ import { decodeState } from '../../packages/optimizer/src/markovState.ts';
+ import type {
+@@ -652,14 +652,28 @@ function modsIn(key: string): number {
+ /**
+  * " · replaces a prefix" on a bone played on a full side or item, where it removes a modifier before it
+  * adds (plan.ts). Read off the outcomes: an add leaves one modifier more, a replace the same number. The
+- * finished state is left out — every finish is drawn as one, so its counts are not this item's.
++ * finished state is left out — every finish is drawn as one, so its counts are not this item's. Where every
++ * outcome finishes, it is whether the item has room. One on the Mark of the Abyssal Lord always takes that off, and nothing else.
+  */
+-function replaceNote(nd: PolicyNode, after: string | undefined): string {
++function replaceNote(data: PatchData, nd: PolicyNode, after: string | undefined, locate: Held | undefined): string {
+   const a = nd.action;
+-  if (a?.currency !== 'desecrate' || after === undefined || modsIn(after) !== modsIn(nd.key)) return '';
++  if (a?.currency !== 'desecrate' || a.marked || (after === undefined ? hasRoom(data, nd, locate, a.side) : modsIn(after) !== modsIn(nd.key))) return '';
+   return ` · replaces ${a.side ? `a ${a.side}` : 'a mod'}`;
+ }
+ 
++/** The item's base, and what was fractured on it from the start and isn't wanted. */
++type Held = Pick<LocateInfo, 'baseId' | 'locked'>;
++/** Whether a side has room for one more, or with no side named, whether either has. No state counts what was fractured on the item from the start (`locked`, ids). */
++function hasRoom(data: PatchData, nd: PolicyNode, locate: Held | undefined, side?: 'prefix' | 'suffix'): boolean {
++  const locked = locate?.locked ?? [];
++  const ids = [...[...nd.present, ...nd.blocked, ...(nd.obstacles ?? [])].map((group) => group[0]!), ...locked];
++  const limits = limitsOf(data.bases.get(locate?.baseId ?? ids[0]?.split('/')[0] ?? ''));
++  const on = (sd: 'prefix' | 'suffix'): number => ids.filter((id) => data.mods.get(id)?.type === sd).length
++    + (sd === 'prefix' ? nd.junkPrefixes + (nd.fractured?.junkPrefixes ?? 0) + (nd.closed?.prefixes ?? 0) : nd.junkSuffixes + (nd.fractured?.junkSuffixes ?? 0) + (nd.closed?.suffixes ?? 0));
++  return (['prefix', 'suffix'] as const).some((sd) => (side ?? sd) === sd
++    && on(sd) < (sd === 'prefix' ? limits.prefixes : limits.suffixes) + (nd.fractured?.room === sd || locked.some((id) => data.mods.get(id)?.room === sd) ? 1 : 0));
++}
++
+ /** One unfinished state each state's move can leave, for `replaceNote`. */
+ function outcomeOfEach(nodes: readonly PolicyNode[], edges: readonly PolicyEdge[]): ReadonlyMap<string, string> {
+   const goals = new Set(nodes.filter((n) => n.isGoal).map((n) => n.key));
+@@ -674,6 +688,7 @@ function mapNode(
+   data: PatchData, nd: PolicyNode, tierOf: TierOf, label: PositionNamer,
+   /** A state the move here can leave the item in (`outcomeOfEach`). */
+   after: string | undefined,
++  locate?: Held,
+ ): EnginePolicyNode {
+   /*
+    * The solver hands back the ids that COULD be filling each position — several when the position is
+@@ -724,7 +739,7 @@ function mapNode(
+     depth: nd.depth - (nd.abyssalMark ? 0.5 : 0),
+     visitRate: nd.visitRate,
+     expectedCost: nd.expectedCost,
+-    ...(nd.action ? { action: actionLabel(data, nd.action) + replaceNote(nd, after) } : {}),
++    ...(nd.action ? { action: actionLabel(data, nd.action) + replaceNote(data, nd, after, locate) } : {}),
+     ...(nd.actionCost !== undefined ? { actionCost: nd.actionCost } : {}),
+     ...(nd.second ? { second: { action: actionLabel(data, nd.second.action), more: nd.second.more, ...('target' in nd.second.action ? { adds: label([nd.second.action.target]) } : {}) } } : {}),
+     ...(nd.action?.currency === 'desecrate' ? { keepsOne: true as const } : {}),
+@@ -807,7 +822,7 @@ export function mapMarkov(
+     assumedOdds: poolAssumed || desecrateAssumed || catalysed,
+     ...(assumedFrom ? { assumedFrom } : {}),
+     ...(catalysed ? { catalysed: true as const } : {}), ...(playsMark(moves) ? { marked: true as const } : {}),
+-    nodes: res.nodes.map((nd) => mapNode(data, nd, askedTierOf(targets), name, after.get(nd.key))),
++    nodes: res.nodes.map((nd) => mapNode(data, nd, askedTierOf(targets), name, after.get(nd.key), res.routes?.locate)),
+     edges: res.edges.map((e) => mapEdge(data, e)),
+     ...(res.bareCost !== undefined ? { bareCost: res.bareCost } : {}),
+     // Same labels the graph's boxes use, so a merged same-family position reads "Fire or Cold" in
+@@ -859,7 +874,7 @@ export function mapReplay(data: PatchData, r: ReplayResult): NonNullable<EngineM
+ export function tableNode(data: PatchData, table: RouteTable, i: number, targets: readonly TargetInput[] = []): EnginePolicyNode {
+   const step = stepFrom(table, i);
+   const node = step.nodes[0]!;
+-  return mapNode(data, node, askedTierOf(targets), namerFor(data, table), outcomeOfEach(step.nodes, step.edges).get(node.key));
++  return mapNode(data, node, askedTierOf(targets), namerFor(data, table), outcomeOfEach(step.nodes, step.edges).get(node.key), table.locate);
+ }
+ 
+ /**
+@@ -898,7 +913,7 @@ export function mapRoute(
+      * disagree with. A position the craft's drawn subset happens not to contain simply arrives with no
+      * tier, which is the same honest gap as a caller who passed no targets.
+      */
+-    nodes: route.nodes.map((nd) => mapNode(data, nd, (ids) => tierByText.get(name(ids)), name, after.get(nd.key))),
++    nodes: route.nodes.map((nd) => mapNode(data, nd, (ids) => tierByText.get(name(ids)), name, after.get(nd.key), from.routes?.locate)),
+     edges: route.edges.map((e) => mapEdge(data, e)),
+     ...(from.restartCost !== undefined ? { restartCost: from.restartCost } : {}),
+   };

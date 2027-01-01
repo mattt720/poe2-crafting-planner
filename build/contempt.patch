@@ -1,0 +1,759 @@
+diff --git a/packages/engine/src/item.ts b/packages/engine/src/item.ts
+index 925608de..a4bedfb3 100644
+--- a/packages/engine/src/item.ts
++++ b/packages/engine/src/item.ts
+@@ -47,6 +47,12 @@ export const changedLimits = (change: SlotChange): ItemLimits => ({
+   crafted: DEFAULT_LIMITS.crafted, change,
+ });
+ 
++/** `base` once a modifier that makes `room` on a side is on it. Nothing takes one off, so it goes with the item from then on. */
++export const withRoom = (base: ItemBase, room: 'prefix' | 'suffix'): ItemBase => {
++  const limits = limitsOf(base);
++  return { ...base, limits: room === 'prefix' ? { ...limits, prefixes: limits.prefixes + 1 } : { ...limits, suffixes: limits.suffixes + 1 } };
++};
++
+ /** A fresh white (normal, unmodified) item on `base` at `level` (default 100, matching Java). */
+ export function whiteItem(base: ItemBase, level = 100): ItemState {
+   return { base, level, rarity: 'normal', prefixes: [], suffixes: [] };
+diff --git a/packages/engine/src/shipMods.ts b/packages/engine/src/shipMods.ts
+index 4e555fa4..4c52e3d3 100644
+--- a/packages/engine/src/shipMods.ts
++++ b/packages/engine/src/shipMods.ts
+@@ -42,6 +42,7 @@ export function shipModsFile(file: ModsFile): ModsFile {
+       tags: m.tags,
+       ...(m.alloy ? { alloy: true } : {}),
+       ...(m.eitherSide ? { eitherSide: true } : {}),
++      ...(m.room ? { room: m.room } : {}),
+       ...(m.fractures ? { fractures: true } : {}),
+       // SHIPPED, unlike `codes`: the picker has to know which rune offers a modifier to show it only
+       // when that rune is ticked, and that decision happens in the browser.
+diff --git a/packages/engine/src/types.ts b/packages/engine/src/types.ts
+index d4db431b..a85aa72f 100644
+--- a/packages/engine/src/types.ts
++++ b/packages/engine/src/types.ts
+@@ -58,6 +58,8 @@ export interface Mod {
+    * it takes a modifier off depends on the pick, so it has rules of its own (`eitherSideOutcomes`, markovActions.ts).
+    */
+   readonly eitherSide?: true;
++  /** This modifier lets the item hold one more on that side (Potent Liquid Contempt). */
++  readonly room?: 'prefix' | 'suffix';
+   /**
+    * This mod lands FRACTURED: the essence that forces it says so (Essence of the Breach, *"a new guaranteed
+    * Fractured Crafted modifier"*, poe2db). Nothing ever removes it, and an item holding it takes no Forgemark.
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index 4fbc1061..02d3666e 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -42,6 +42,11 @@ export const RULES = {
+   sidePick: 0.5,
+   /** What each Flux does (markovFlux.ts). Absent, none is ever used. */
+   fluxes: undefined as FluxTable | undefined,
++  /**
++   * Potent Liquid Contempt (markovContempt.ts). Absent, it is never used. `gives`: its two modifiers, by the side each makes room on.
++   * `prefixRoom`: how often it's the one for prefixes. `anyOthers`: whether the finished jewel may hold modifiers nobody asked for.
++   */
++  contempt: undefined as { readonly gives: { readonly prefix: string; readonly suffix: string }; readonly prefixRoom: number; readonly anyOthers: boolean } | undefined,
+ };
+ /** That lowest level, on an item of this one. */
+ export const markFloorAt = (level: number): number => (RULES.markFloor / 100) * level;
+diff --git a/packages/optimizer/src/markovActionTypes.ts b/packages/optimizer/src/markovActionTypes.ts
+index f5bd13b8..ba29f0c0 100644
+--- a/packages/optimizer/src/markovActionTypes.ts
++++ b/packages/optimizer/src/markovActionTypes.ts
+@@ -94,6 +94,8 @@ export type McAction =
+   | { readonly currency: 'bloodvial'; readonly vial: string; readonly mark: 'junk' | 'desecrated' | number }
+   // A Flux (markovFlux.ts): one of the resistances it takes, picked at random, becomes its own.
+   | { readonly currency: 'flux'; readonly flux: string }
++  // Potent Liquid Contempt (markovContempt.ts): `target` is one of its two modifiers, which is what prices it.
++  | { readonly currency: 'contempt'; readonly target: string }
+   // Scrap what you have and buy another base. NOT a currency — it carries its own cost because the
+   // price is a property of the craft (which base), not of the currency sheet. Offered only when the
+   // caller says starting over is actually possible; a specific Rare in your stash cannot be rebought.
+@@ -186,6 +188,8 @@ export function pricedStepOf(action: McAction): PricedStep {
+       return { currency: 'bloodvial', vial: action.vial };
+     case 'flux':
+       return { currency: 'flux', flux: action.flux };
++    case 'contempt':
++      return { currency: 'perfect-essence', add: action.target };
+     case 'chaos': {
+       // Both the omen and its stand-in are priced as the omen: Chaos Orb + Omen of Whittling.
+       const side = asOmen(action.side);
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index 734f8f84..c87474d2 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -134,6 +134,9 @@ export function createActionSpace(params: ActionSpaceParams): {
+   actionsOf: (s: McState) => ActionDef[];
+   /** One weighted add at `floor`, both sides — the draw a Forgemark reveal repeats (markovForgemark.ts). */
+   addOutcomes: (s: McState, floor: number, reveal?: Roll['reveal']) => Dist;
++  /** One random modifier gone, or one off one side, and which positions hold a crafted one: what a Contempt reads (markovContempt.ts). */
++  removeOutcomes: (s: McState, constrainTo?: 'prefix' | 'suffix') => Dist;
++  craftedPositions: number;
+   /** For another space's `rolls`. */
+   rolls: Rolls;
+   /** Where one add from a state can land. */
+@@ -526,6 +529,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+   };
+   const perfectEssenceOutcomes = (s: McState, i: number, constrainTo?: 'prefix' | 'suffix'): Dist => {
+     const t = list[i]!;
++    if (limits.crafted === 0) return new Map(); // a Contempt is the one it may hold, even with nothing else on the item
+     if (representative(t).eitherSide) return constrainTo === undefined ? eitherSideOutcomes(s, i) : new Map();
+     const out: Dist = new Map();
+     if (has(s.present, i) || has(s.blocked, i)) return out;
+@@ -915,5 +919,5 @@ export function createActionSpace(params: ActionSpaceParams): {
+     return acts;
+   };
+ 
+-  return { actionsOf, addOutcomes: (s, floor, reveal) => addOutcomes(s, floor, undefined, s.rarity, undefined, false, reveal), rolls, landingsOf, removalsOf: removeOutcomes, boneOn: desecrateDraw };
++  return { actionsOf, removeOutcomes, craftedPositions, addOutcomes: (s, floor, reveal) => addOutcomes(s, floor, undefined, s.rarity, undefined, false, reveal), rolls, landingsOf, removalsOf: removeOutcomes, boneOn: desecrateDraw };
+ }
+diff --git a/packages/optimizer/src/markovContempt.ts b/packages/optimizer/src/markovContempt.ts
+new file mode 100644
+index 00000000..2fe9e7fb
+--- /dev/null
++++ b/packages/optimizer/src/markovContempt.ts
+@@ -0,0 +1,63 @@
++// The true-cost solve's CONTEMPT move: Potent Liquid Contempt takes a random modifier off a Rare jewel and puts on, crafted and
++// fractured, either "+1 Prefix Modifier allowed" (a suffix) or "+1 Suffix Modifier allowed" (a prefix).
++//
++// So one side holds one more for good and the other, where the Contempt itself sits, one fewer. That is a forged class
++// (markovForgemark.ts) with other side caps, and it is spelt as one: its modifier is fractured junk on its own side, and `ForgeTag.room`
++// says which side it made room on. Nothing leaves such a class but a restart, and no emotion, Forgemark or Fracturing Orb works in it:
++// an item holds one crafted modifier, and the other two refuse an item with a fractured one. So does a Contempt itself, which is why it
++// is only offered where nothing is forged yet (tested in game by the maintainer of this patch, 29 Dec 2026).
++//
++// WHERE THE ONE THAT GOES COMES FROM is Ferocity's rule (`eitherSideOutcomes`, markovActions.ts): off the new one's side when that's
++// full. When it isn't, nobody knows, so the move is offered only where nothing wanted could go.
++
++import type { AffixType } from '../../engine/src/types.ts';
++import type { CurrencyPolicy, Prices } from './cost.ts';
++import { RULES, stepAvailable } from './cost.ts';
++import type { ActionDef, McAction } from './markovActionTypes.ts';
++import { actionCostOf, pricedStepOf } from './markovActionTypes.ts';
++import type { Dist, ForgeTag, McState, McTarget, SideIndex, StateKey } from './markovState.ts';
++import { addTo, forgedKey, has, prefUsed, sufUsed } from './markovState.ts';
++
++/** `removeOf`: the engine's own uniform removal, spelling its outcomes raw. `crafted`: the positions of crafted modifiers. */
++export function createContempt({ prices, policy, list, side, limits, crafted, removeOf }: {
++  readonly prices: Prices;
++  readonly policy: CurrencyPolicy | undefined;
++  readonly list: readonly McTarget[];
++  readonly side: SideIndex;
++  /** What the jewel holds with no Contempt on it. */
++  readonly limits: { readonly prefixes: number; readonly suffixes: number };
++  readonly crafted: number;
++  readonly removeOf: (s: McState, side?: AffixType) => Dist;
++}): (s: McState) => ActionDef[] {
++  const rule = RULES.contempt!;
++  const action: McAction = { currency: 'contempt', target: rule.gives.prefix };
++  if (!stepAvailable(prices, policy, pricedStepOf(action))) return () => [];
++  const cost = actionCostOf(prices, action);
++
++  /** The jewel after it lands on side `sd`, or undefined where that can't be said. */
++  const landing = (s: McState, sd: AffixType, canLose: boolean): Dist | undefined => {
++    const full = sd === 'prefix' ? prefUsed(s, side) >= limits.prefixes : sufUsed(s, side) >= limits.suffixes;
++    if (!full && canLose) return undefined;
++    const removals = removeOf(s, full ? sd : undefined);
++    if (removals.size === 0) return undefined;
++    const tag: ForgeTag = { fp: 0, fjp: sd === 'prefix' ? 1 : 0, fjs: sd === 'suffix' ? 1 : 0, room: sd === 'prefix' ? 'suffix' : 'prefix' };
++    const out: Dist = new Map();
++    for (const [k, q] of removals) {
++      addTo(out, forgedKey(k, tag), q);
++    }
++    return out;
++  };
++
++  return (s) => {
++    if (s.rarity !== 'rare') return [];
++    if (((s.present | s.blocked) & crafted) !== 0) return []; // a second crafted modifier is refused
++    const canLose = list.some((t, j) => !t.obstacle && has(s.present, j));
++    const dist: Map<StateKey, number> = new Map();
++    for (const [sd, p] of [['suffix', rule.prefixRoom], ['prefix', 1 - rule.prefixRoom]] as const) {
++      const lands = landing(s, sd, canLose);
++      if (!lands) return [];
++      for (const [k, q] of lands) addTo(dist, k, p * q);
++    }
++    return [{ action, cost, dist }];
++  };
++}
+diff --git a/packages/optimizer/src/markovForgemark.ts b/packages/optimizer/src/markovForgemark.ts
+index 1e53e4b2..302382c5 100644
+--- a/packages/optimizer/src/markovForgemark.ts
++++ b/packages/optimizer/src/markovForgemark.ts
+@@ -48,7 +48,7 @@ import { FRACTURE_MIN_MODS, lockable } from './markovFracture.ts';
+ import type { Dist, ForgeTag, McState, McTarget, SideIndex, StateKey } from './markovState.ts';
+ import {
+   BRICK_KEY, FLAG_JUNK_PREFIX, FLAG_JUNK_SUFFIX, FLAG_NONE, addTo, bit, decodeState, encodeState, flaggedTarget, forgedKey,
+-  has, popcount, representative,
++  has, popcount, representative, tagOf,
+ } from './markovState.ts';
+ 
+ /** At most this many marks per move: a pruning, not a rule (the game takes any number). See `loopSides`. */
+@@ -104,6 +104,12 @@ export interface ForgemarkParams extends ActionSpaceParams {
+   readonly orbBelow?: number;
+ }
+ 
++/** What a side still holds once this is locked in. A Contempt made room for one more on a side, and is the one crafted modifier the item may hold. */
++export function classLimits<L extends SideLimits & { readonly crafted?: number }>(limits: L, tag: ForgeTag): L {
++  const more = (sd: 'prefix' | 'suffix'): number => (tag.room === sd ? 1 : 0);
++  return { ...limits, prefixes: limits.prefixes + more('prefix') - tag.fjp, suffixes: limits.suffixes + more('suffix') - tag.fjs, ...(tag.room ? { crafted: 0 } : {}) };
++}
++
+ /** One forged class: its action space and what finishing in it takes. */
+ export interface ForgedClass {
+   readonly tag: ForgeTag;
+@@ -292,19 +298,22 @@ export function createForgemark(params: ForgemarkParams): {
+ 
+   const classes = new Map<string, ForgedClass>();
+   const classOf = (tag: ForgeTag): ForgedClass => {
+-    const id = `${tag.fp}.${tag.fjp}.${tag.fjs}`;
++    const id = tagOf(tag);
+     const known = classes.get(id);
+     if (known) return known;
+-    const classLimits = { ...limits, prefixes: limits.prefixes - tag.fjp, suffixes: limits.suffixes - tag.fjs };
++    const own = classLimits(limits, tag);
++    const more = (sd: 'prefix' | 'suffix'): number => (tag.room === sd ? 1 : 0);
++    const { remover: _, ...uncrafted } = params;
+     const { actionsOf } = createActionSpace({
+-      ...params,
++      ...(tag.room ? uncrafted : params),
+       list: list.map((t, i) => (has(tag.fp, i) ? { ...t, fractured: true } : t)),
+-      limits: classLimits,
+-      fixedJunk: { prefix: tag.fjp, suffix: tag.fjs },
++      limits: own,
++      // A Contempt's own modifier never rolls, so it keeps nothing out of the pool.
++      fixedJunk: { prefix: tag.fjp - more('suffix'), suffix: tag.fjs - more('prefix') },
+       encode: (present, blocked, jp, js, flagged, rarity) =>
+         forgedKey(encodeState(present, blocked, jp, js, flagged, rarity), tag),
+     });
+-    const made: ForgedClass = { tag, actionsOf, limits: classLimits };
++    const made: ForgedClass = { tag, actionsOf, limits: own };
+     classes.set(id, made);
+     return made;
+   };
+diff --git a/packages/optimizer/src/markovLattice.ts b/packages/optimizer/src/markovLattice.ts
+index c2c45987..bb85d392 100644
+--- a/packages/optimizer/src/markovLattice.ts
++++ b/packages/optimizer/src/markovLattice.ts
+@@ -6,10 +6,11 @@ import { bossOmenAllowed, forgemarkMaterialFor } from '../../engine/src/probabil
+ import type { ActionDef } from './markovActions.ts';
+ import { createActionSpace } from './markovActions.ts';
+ import type { ForgeTag, McRarity, McState, StateKey } from './markovState.ts';
+-import { BRICK_KEY, FLAG_NONE, bit, decodeState, enumerateStates, forgedKey, markSideOf, popcount } from './markovState.ts';
+-import { createForgemark, loopSides } from './markovForgemark.ts';
++import { BRICK_KEY, FLAG_NONE, bit, decodeState, enumerateStates, forgedKey, markSideOf, popcount, tagOf } from './markovState.ts';
++import { classLimits, createForgemark, loopSides } from './markovForgemark.ts';
+ import { fractureActions } from './markovFracture.ts';
+ import { createBloodvial } from './markovBloodvial.ts';
++import { createContempt } from './markovContempt.ts';
+ import { createFluxes } from './markovFlux.ts';
+ import type { CompiledAction } from './markovCompile.ts';
+ import { createCompiler } from './markovCompile.ts';
+@@ -52,13 +53,16 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       ? {}
+       : { restart: { cost: opts.restartCost, dist: new Map([[restartKey, 1]]) } }),
+   };
+-  const { actionsOf, rolls, landingsOf } = createActionSpace({ ...spaceParams, encode });
++  const { actionsOf, rolls, landingsOf, removeOutcomes, craftedPositions } = createActionSpace({ ...spaceParams, encode });
+   /** From an item with the Mark of the Abyssal Lord on, the next move is the bone (markovActions.ts). */
+   const unmarked = (moves: ((s: McState) => ActionDef[]) | undefined) => moves && ((s: McState): ActionDef[] => (markSideOf(s) === undefined ? moves(s) : []));
+   // A miss is only ever started over from, so where the craft can't be, no vial is offered.
+   const vialActions = !p.bloodvials || opts.restartCost === undefined ? undefined
+     : unmarked(createBloodvial({ data, prices, policy: opts.policy, level, pools, list, encode, named: !p.symmetric }));
+ 
++  const contempt = !p.contempt ? undefined
++    : createContempt({ prices, policy: opts.policy, list, side, limits, crafted: craftedPositions, removeOf: removeOutcomes });
++
+   const fluxActions = typeof p.fluxes !== 'object' ? undefined : unmarked(createFluxes({ prices, policy: opts.policy, list, classes: p.classes, encode }));
+ 
+   // Only enumerate the rarities the craft can actually occupy. A from-item craft is Rare throughout,
+@@ -98,7 +102,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+   /** A forged class's states, unforged, as they are numbered. */
+   const statesOf = (tag: ForgeTag): StateKey[] =>
+     enumerateStates(n, side, desecratable, ['rare'], conflicts, undefined,
+-      { ...limits, prefixes: limits.prefixes - tag.fjp, suffixes: limits.suffixes - tag.fjs }, mark !== undefined).filter((base) => {
++      classLimits(limits, tag), mark !== undefined).filter((base) => {
+       const st = decodeState(base);
+       return (st.present & tag.fp) === tag.fp && (st.blocked & tag.fp) === 0;
+     });
+@@ -110,7 +114,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+   const strands = (tag: ForgeTag): boolean => !statesOf(tag).some((base) => finishedIn(base, tag));
+   // Built only where a Forgemark or a Fracturing Orb is in play, so every other craft keeps its lattice to the state.
+   const material = forgemarkMaterialFor(start.base.category);
+-  const forge = (forgemarkGrades.length === 0 && !fracturing) || material === undefined ? undefined
++  const forge = (forgemarkGrades.length === 0 && !fracturing && !p.contempt) || material === undefined ? undefined
+     : createForgemark({ ...spaceParams, rolls, grades: forgemarkGrades, material,
+       ...(opts.restartCost === undefined ? { noJunkOn: { prefix: strands({ fp: 0, fjp: 1, fjs: 0 }), suffix: strands({ fp: 0, fjp: 0, fjs: 1 }) } } : {}),
+       twoMarks: loopSides(remover, opts.fullSideRules, spare, list),
+@@ -124,7 +128,6 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+     if (popcount(st.present & carvedMask) > 1) continue;
+     if (isGoal(st)) goalKeys.add(k);
+   }
+-  if (goalKeys.size === 0) return fail('no legal item satisfies every slot of this target');
+   // The canonical goal for DISPLAY: the *barest* finished item — the one that fills each slot once and
+   // carries nothing more. `allStates` is enumerated present-ascending with FLAG_NONE first, which used
+   // to make the first FLAG_NONE hit that item by itself. Free slots break that: they admit goal states
+@@ -141,7 +144,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+   const [magicGoals, rareGoals] = [true, false].map((magic) =>
+     [...goalKeys].filter((k) => (decodeState(k).rarity === 'magic') === magic)) as [StateKey[], StateKey[]];
+   const magicGoalKey = barest(magicGoals);
+-  const goalKey = (barest(rareGoals) ?? magicGoalKey)!;
++  let goalKey = barest(rareGoals) ?? magicGoalKey;
+   const report = opts.onProgress;
+   const giveUpAt = opts.buildMillis === undefined ? Infinity : Date.now() + opts.buildMillis;
+   const late = (i: number): boolean => giveUpAt !== Infinity && i % PROGRESS_STRIDE === 0 && Date.now() > giveUpAt;
+@@ -165,7 +168,6 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+   if (forge) {
+     const perSlot = opts.fillOnFinish ? exaltPrice ?? 0 : 0;
+     const tags = new Map<string, ForgeTag>();
+-    const idOf = (t: ForgeTag): string => `${t.fp}.${t.fjp}.${t.fjs}`;
+     for (let i = 0; i < unforgedCount; i++) {
+       // How many forged states there will be is what this finds out, so until then the bar is given a fixed share.
+       if (report && i % PROGRESS_STRIDE === 0) report({ phase: 'actions', done: FORGING_SHARE * i, total: unforgedCount });
+@@ -174,14 +176,14 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       if (goalKeys.has(key)) continue;
+       const s = decodeState(key);
+       if (markSideOf(s) !== undefined) continue; // its next move is the bone
+-      const defs = [...forge.forgemarkActions(s), ...(fracturing ? fractureActions(s, list, prices, opts.restartCost !== undefined) : [])];
++      const defs = [...(contempt?.(s) ?? []), ...forge.forgemarkActions(s), ...(fracturing ? fractureActions(s, list, prices, opts.restartCost !== undefined) : [])];
+       if (defs.length === 0) continue;
+       forging[i] = defs;
+       for (const def of defs) {
+         for (const k of def.dist.keys()) {
+           const t = decodeState(k).forge!;
+           if (t.fp < 0) brick = true;
+-          else tags.set(idOf(t), t);
++          else tags.set(tagOf(t), t);
+         }
+       }
+     }
+@@ -192,9 +194,9 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       if (stranded.size > 0) {
+         const reached = new Set<string>();
+         forging.forEach((defs, i) => {
+-          const safe = defs!.filter((d) => ![...d.dist.keys()].some((k) => stranded.has(idOf(decodeState(k).forge!))));
++          const safe = defs!.filter((d) => ![...d.dist.keys()].some((k) => stranded.has(tagOf(decodeState(k).forge!))));
+           forging[i] = safe.length > 0 ? safe : undefined;
+-          for (const d of safe) for (const k of d.dist.keys()) reached.add(idOf(decodeState(k).forge!));
++          for (const d of safe) for (const k of d.dist.keys()) reached.add(tagOf(decodeState(k).forge!));
+         });
+         for (const id of [...tags.keys()]) if (!reached.has(id)) tags.delete(id);
+       }
+@@ -217,6 +219,8 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       classes.push({ first, end: allStates.length, actionsOf: !finishes && restartOnly ? () => restartOnly : fluxActions ? (s) => [...cls.actionsOf(s), ...fluxActions(s)] : cls.actionsOf });
+     }
+   }
++  goalKey ??= barest([...goalKeys]);
++  if (goalKey === undefined) return fail('no legal item satisfies every slot of this target');
+   if (brick) {
+     brickAt = allStates.length;
+     idxOfState.set(BRICK_KEY, brickAt);
+diff --git a/packages/optimizer/src/markovLocate.ts b/packages/optimizer/src/markovLocate.ts
+index a861d9c2..edd5a71f 100644
+--- a/packages/optimizer/src/markovLocate.ts
++++ b/packages/optimizer/src/markovLocate.ts
+@@ -66,7 +66,7 @@ export function keyOfItem(table: RouteTable, data: PatchData, item: ItemState):
+ 
+   // One crafted modifier an item: where the plan lands one, another that's in no position can't pass for plain junk.
+   const strays = [...item.prefixes, ...item.suffixes].flatMap((p) => { const m = data.mods.get(p.modId); return m && !idxOf.has(m.id) ? [m] : []; });
+-  if (strays.some((m) => isEssenceMod(m) && !isAbyssalMark(m)) && table.actions.some((a) => a.currency === 'perfect-essence' || a.currency === 'essence')) {
++  if (strays.some((m) => isEssenceMod(m) && !isAbyssalMark(m)) && table.actions.some((a) => a.currency === 'perfect-essence' || a.currency === 'essence' || a.currency === 'contempt')) {
+     return { ok: false, reason: 'That item has a crafted modifier this plan doesn’t want, and the plan lands one of its own.' };
+   }
+   if (strays.some(isOddPick) && table.actions.some((a) => a.currency === 'flux')) {
+diff --git a/packages/optimizer/src/markovMethod.ts b/packages/optimizer/src/markovMethod.ts
+index c1c88d1d..64d88c96 100644
+--- a/packages/optimizer/src/markovMethod.ts
++++ b/packages/optimizer/src/markovMethod.ts
+@@ -759,7 +759,7 @@ export function specOf(t: Pick<RouteTable, 'positions' | 'slotMasks'>, a: McActi
+   switch (a.currency) {
+     case 'restart': return { currency: 'restart' };
+     case 'chaos': return a.whittling || a.strength ? undefined : { currency: 'chaos', ...(a.side ? { side: a.side } : {}) };
+-    case 'forgemark': case 'fracture': case 'greater-exalt': case 'bloodvial': case 'flux': return undefined; // no rule names these yet (v1)
++    case 'forgemark': case 'fracture': case 'greater-exalt': case 'bloodvial': case 'flux': case 'contempt': return undefined; // no rule names these yet (v1)
+     case 'exalt': { // nor a catalysed Exalt
+       if (a.catalyst !== undefined) return undefined;
+       return { currency: 'exalt', strength: a.strength, ...(a.side ? { side: a.side } : {}) };
+diff --git a/packages/optimizer/src/markovProblem.ts b/packages/optimizer/src/markovProblem.ts
+index 98923bc9..8f72b47f 100644
+--- a/packages/optimizer/src/markovProblem.ts
++++ b/packages/optimizer/src/markovProblem.ts
+@@ -17,6 +17,7 @@ import { FORGEMARK_GRADES } from './markovForgemark.ts';
+ import { FRACTURE_KEY } from './markovFracture.ts';
+ import { BLOODVIAL_MIN_LEVEL, vialsFor } from './markovBloodvial.ts';
+ import type { TierTarget } from './optimize.ts';
++import type { Spare } from './slots.ts';
+ import { NO_SPARE, slotIndexGroups } from './slots.ts';
+ import { foldRepeats, goalMasksOf } from './repeats.ts';
+ import type { ResolvedCandidate } from './markovSymmetry.ts';
+@@ -138,7 +139,11 @@ export function resolveProblem(
+         + ' or include it in the target');
+     }
+   }
+-  const limits = { ...baseLimits, prefixes: baseLimits.prefixes - lockedOn('prefix'), suffixes: baseLimits.suffixes - lockedOn('suffix') };
++  const limits = {
++    ...baseLimits, prefixes: baseLimits.prefixes - lockedOn('prefix'), suffixes: baseLimits.suffixes - lockedOn('suffix'),
++    // A Contempt on it is the one crafted modifier it may hold.
++    crafted: baseLimits.crafted - locked.filter((l) => l.mod.room).length,
++  };
+   const spare = locked.length === 0 ? askedSpare
+     : { prefixes: askedSpare.prefixes - lockedOn('prefix'), suffixes: askedSpare.suffixes - lockedOn('suffix') };
+   const unlocked = (ids: readonly string[]): string[] => ids.filter((id) => !excluded(resolveMod(data, id), lockedFamilies));
+@@ -216,6 +221,9 @@ export function resolveProblem(
+   const fracturing = opts.fracturing !== false && fracturedIds.size === 0 && !bloodvials
+     && forgemarkMaterialFor(start.base.category) !== undefined
+     && prices.currency[FRACTURE_KEY] !== undefined && !opts.policy?.excluded.has(FRACTURE_KEY) && canPay(FRACTURE_KEY);
++  // …and a Contempt (markovContempt.ts), which a jewel with a fractured modifier refuses.
++  const contempt = RULES.contempt !== undefined && Object.values(RULES.contempt.gives).every((id) => start.base.pools.essence.prefixes.includes(id) || start.base.pools.essence.suffixes.includes(id))
++    && fracturedIds.size === 0 && stepAvailable(prices, opts.policy, { currency: 'perfect-essence', add: RULES.contempt.gives.prefix });
+   // …and catalysed Exalts (markovCatalyst.ts), for the tags the sheet prices and a target carries.
+   const tags = opts.catalysts === false || !takesCatalysts(start.base.category) || prices.omens[CATALYSING_OMEN] === undefined
+     || opts.policy?.excluded.has(CATALYSING_OMEN) ? []
+@@ -268,7 +276,7 @@ export function resolveProblem(
+   // A crafted mod the item starts with blocks a target of its family too, and no pool offers it.
+   const heldCrafted = [...start.prefixes, ...start.suffixes].filter((p) => p.fractured !== true)
+     .map((p) => resolveMod(data, p.modId)).filter((m) => isEssenceMod(m) && !isAbyssalMark(m)); // the Mark's way off is the bone
+-  const siblings = resolveSiblings(data, pools, [...merged.targets, ...standIns], desecratable, rivals, heldCrafted, cands.some((c) => isEssenceMod(c.mod)));
++  const siblings = resolveSiblings(data, pools, [...merged.targets, ...standIns], desecratable, rivals, heldCrafted, contempt || cands.some((c) => isEssenceMod(c.mod)));
+   const list = siblings.list;
+   const n = list.length;
+   if (n > MAX_CANDIDATES) {
+@@ -294,7 +302,7 @@ export function resolveProblem(
+   }
+   for (const sideName of ['prefix', 'suffix'] as const) {
+     const used = slotSides.filter((t) => t === sideName).length;
+-    const cap = sideName === 'prefix' ? limits.prefixes : limits.suffixes;
++    const cap = (sideName === 'prefix' ? limits.prefixes : limits.suffixes) + (contempt ? 1 : 0);
+     if (used > cap) return fail(`target needs ${used} ${sideName}es, and an item holds ${cap}`);
+   }
+   /*
+@@ -529,8 +537,10 @@ export function resolveProblem(
+   const marked = mark?.buy || markHeld ? mark : undefined;
+ 
+   const s0 = classifyStart(data, start, list, idxOf, siblings.blocks, false, marked !== undefined);
++  /** The free slots once a Contempt made room on a side. Its own modifier takes one, wanted or not. */
++  const roomySpare = (room: 'prefix' | 'suffix'): Spare => (RULES.contempt!.anyOthers ? { prefixes: Infinity, suffixes: Infinity } : { prefixes: room === 'suffix' ? 1 : 0, suffixes: room === 'prefix' ? 1 : 0 });
+   /** What finished means for this craft — the one rule the lattice, the replay and a player's method all read. */
+-  const isGoal = (s: McState): boolean => isAccepting(s, goalMasks, spare, siblings.obstacles, opts.magicCounts === true);
++  const isGoal = (s: McState): boolean => isAccepting(s, goalMasks, s.forge?.room ? roomySpare(s.forge.room) : spare, siblings.obstacles, opts.magicCounts === true);
+ 
+   /**
+    * A regular Essence needs a MAGIC item, so a held Rare can never apply one.
+@@ -657,6 +667,8 @@ export function resolveProblem(
+     forgemarkGrades: encode === encodeState ? forgemarkGrades : [],
+     // Nor a Fracturing Orb there: the locked position is spelled raw for the same reason.
+     fracturing: encode === encodeState && fracturing,
++    // Nor on an item that starts with a crafted modifier the plan can't see is one.
++    contempt: encode === encodeState && contempt && ![...start.prefixes, ...start.suffixes].some((p) => isEssenceMod(resolveMod(data, p.modId)) && !idxOf.has(p.modId)),
+   };
+ }
+ 
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index e612e3dd..386bb02b 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -19,9 +19,9 @@ import { CURRENCY_FLOOR, FORGEMARK_FLOOR } from '../../engine/src/types.ts';
+ import { BONE_CARVED_CHANCE, bonePools, isAbyssalMark } from '../../engine/src/bone.ts';
+ import { familiesOf, familyAvailable, floorFor, modTierWeight, resolveMod } from '../../engine/src/pool.ts';
+ import {
+-  ALCHEMY_MOD_COUNT, ANCIENT_BONE_FLOOR, DESECRATION_OFFER_COUNT, essenceRivals, lowestLevelMods,
++  ALCHEMY_MOD_COUNT, ANCIENT_BONE_FLOOR, DESECRATION_OFFER_COUNT, essenceRivals, isEssenceMod, lowestLevelMods,
+ } from '../../engine/src/probability.ts';
+-import { limitsOf, sideLimit } from '../../engine/src/item.ts';
++import { limitsOf, sideLimit, withRoom } from '../../engine/src/item.ts';
+ import { hasCatalystTag } from './markovCatalyst.ts';
+ import type { McAction } from './markovActions.ts';
+ import { RULES, markFloorAt } from './cost.ts';
+@@ -199,7 +199,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+    * The item's state and the key the policy files it under. A plan that can Forgemark or use a Fracturing Orb began with nothing
+    * fractured, so a fractured mod is one of theirs: its state carries the tag, spelt raw as the forged classes are.
+    */
+-  const forging = [...policy.values()].some((a) => a.currency === 'forgemark' || a.currency === 'fracture');
++  const forging = [...policy.values()].some((a) => a.currency === 'forgemark' || a.currency === 'fracture' || a.currency === 'contempt');
+   /** With a Bloodvial no Hide or Fracturing Orb is in play, so what else is fractured is the wrong Bloodforged modifier. */
+   const vials = [...policy.values()].some((a) => a.currency === 'bloodvial');
+   const stateOf = (item: ItemState): McState => {
+@@ -294,9 +294,19 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     const suf = of(item.suffixes);
+     return pre ? { on: pre, side: 'prefix' } : suf ? { on: suf, side: 'suffix' } : undefined;
+   };
++  const craftedOn = (item: ItemState): number => [...item.prefixes, ...item.suffixes].filter((p) => isEssenceMod(resolveMod(data, p.modId))).length;
++  /** A Contempt (markovContempt.ts): it picks a side, takes a modifier off that one if it's full, and makes room on the other. */
++  const contempt = (item: ItemState): ItemState | undefined => {
++    const { gives, prefixRoom } = RULES.contempt!;
++    if (item.rarity !== 'rare' || craftedOn(item) > 0 || [...item.prefixes, ...item.suffixes].some((p) => p.fractured)) return undefined;
++    const mod = resolveMod(data, rng() < prefixRoom ? gives.prefix : gives.suffix);
++    const mid = remove(item, sideFull(item, mod.type) ? mod.type : undefined);
++    if (sideFull(mid, mod.type)) return undefined;
++    return { ...place(mid, mod.type, { modId: mod.id, tierName: mod.tiers[0]!.name, fractured: true }, 'rare'), base: withRoom(item.base, mod.room!) };
++  };
+   type Desecrate = Extract<McAction, { readonly currency: 'desecrate' }>;
+   interface Offer { readonly side: AffixType; readonly item: ItemState }
+-  const sideFull = (item: ItemState, sd: AffixType): boolean => (sd === 'prefix' ? item.prefixes : item.suffixes).length >= capOf('rare', sd);
++  const sideFull = (item: ItemState, sd: AffixType): boolean => (sd === 'prefix' ? item.prefixes : item.suffixes).length >= capOf('rare', sd, item);
+   /** What a bone puts on the item carries its mark. */
+   const boned = (item: ItemState, mod: Mod, floor: number): ItemState =>
+     place(item, mod.type, { modId: mod.id, tierName: pickTier(mod, floor), desecrated: true }, 'rare');
+@@ -437,6 +447,8 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         return bloodvial(action, item);
+       case 'flux':
+         return flux(action.flux, item);
++      case 'contempt':
++        return contempt(item);
+       case 'essence': {
+         // A regular Essence forces its mod at the level bought and turns the Magic item Rare (`essenceOutcomes`).
+         const mod = resolveMod(data, action.target);
+@@ -458,10 +470,11 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         const mod = asked.eitherSide && rng() >= RULES.sidePick ? essenceRivals(data, start.base.pools.essence, asked)[0]! : asked;
+         const i = idxOf.get(mod.id);
+         const minIndex = i === undefined ? 0 : list[i]!.mods.find((m) => m.mod.id === mod.id)?.minIndex ?? 0;
+-        const addFull = (mod.type === 'prefix' ? item.prefixes : item.suffixes).length >= capOf(item.rarity, mod.type);
++        const addFull = (mod.type === 'prefix' ? item.prefixes : item.suffixes).length >= capOf(item.rarity, mod.type, item);
+         const mid = item.prefixes.length + item.suffixes.length === 0 ? item
+           : remove(item, action.side ?? (addFull ? mod.type : undefined));
+-        if ((mod.type === 'prefix' ? mid.prefixes : mid.suffixes).length >= capOf(mid.rarity, mod.type)) return undefined;
++        if ((mod.type === 'prefix' ? mid.prefixes : mid.suffixes).length >= capOf(mid.rarity, mod.type, mid)) return undefined;
++        if (craftedOn(mid) >= limitsOf(start.base).crafted) return undefined;
+         const tier = Math.min(minIndex, mod.tiers.length - 1);
+         return mod.eitherSide ? place(mid, mod.type, { modId: mod.id, tierName: mod.tiers[tier]!.name }, mid.rarity) : given(mid, mod, tier, mid.rarity);
+       }
+@@ -674,7 +687,6 @@ export function createItemDraws(
+   data: PatchData, start: ItemState, rng: () => number,
+   valued: ReadonlySet<string>, rolled: WeakMap<PlacedMod, number>,
+ ) {
+-  const limits = limitsOf(start.base);
+   const level = start.level;
+ 
+ /*
+@@ -702,8 +714,8 @@ const famsOfPlaced = (modId: string): readonly number[] => {
+ let occupied = new Uint8Array(famIndex.size + 16);
+ const scratch = new Float64Array(poolMods.length);
+ 
+-/** How many mods a side holds at a rarity. */
+-const capOf = (rarity: Rarity, side: AffixType): number => sideLimit(rarity, side, limits);
++/** How many mods a side holds at a rarity: the item's own room, which a Contempt changes. */
++const capOf = (rarity: Rarity, side: AffixType, item: ItemState): number => sideLimit(rarity, side, limitsOf(item.base));
+ 
+ /** Every pool mod's weight inside [floor, item level] — the window `modTierWeight` sums — once per floor. */
+ const weightCache = new Map<number, Float64Array>();
+@@ -734,8 +746,8 @@ const add = (
+     }
+   }
+   const weights = weightsAt(floor);
+-  const prefixOpen = side !== 'suffix' && item.prefixes.length < capOf(into, 'prefix');
+-  const suffixOpen = side !== 'prefix' && item.suffixes.length < capOf(into, 'suffix');
++  const prefixOpen = side !== 'suffix' && item.prefixes.length < capOf(into, 'prefix', item);
++  const suffixOpen = side !== 'prefix' && item.suffixes.length < capOf(into, 'suffix', item);
+   let total = 0;
+   for (let i = 0; i < poolMods.length; i++) {
+     let w = (i < nPrefix ? prefixOpen : suffixOpen) ? weights[i]! : 0;
+diff --git a/packages/optimizer/src/markovRoute.ts b/packages/optimizer/src/markovRoute.ts
+index 6731e6d2..7e007613 100644
+--- a/packages/optimizer/src/markovRoute.ts
++++ b/packages/optimizer/src/markovRoute.ts
+@@ -65,6 +65,8 @@ export interface PolicyNode {
+   readonly fractured?: {
+     readonly mods: readonly (readonly string[])[]; readonly junkPrefixes: number; readonly junkSuffixes: number;
+     readonly brick?: true;
++    /** The side a Contempt made room on (markovContempt.ts). Its own modifier is among the junk of the other. */
++    readonly room?: 'prefix' | 'suffix';
+   };
+   /** Set when the mod a Desecration placed is JUNK, naming the side it sits on. It blocks
+    *  re-desecrating until it is removed. */
+@@ -402,7 +404,7 @@ function tableReader(t: RouteTable, endsAtRestart: boolean) {
+       ...((st.present & obstacleMask) !== 0 ? { obstacles: named(st.present & obstacleMask) } : {}),
+       junkPrefixes: st.jp, junkSuffixes: st.js, rarity: st.rarity, ...levelsAt(st),
+       ...(st.forge ? { fractured: st.forge.fp < 0 ? { mods: [], junkPrefixes: 0, junkSuffixes: 0, brick: true as const }
+-        : { mods: named(st.forge.fp), junkPrefixes: st.forge.fjp, junkSuffixes: st.forge.fjs } } : {}),
++        : { mods: named(st.forge.fp), junkPrefixes: st.forge.fjp, junkSuffixes: st.forge.fjs, ...(st.forge.room ? { room: st.forge.room } : {}) } } : {}),
+       ...flagFieldsOf(st, t.positions, t.obstacles),
+       isStart, isGoal, ...(isRestart ? { isRestart: true as const } : {}),
+       depth: depthOf(i), expectedCost: t.value[i] ?? Infinity,
+diff --git a/packages/optimizer/src/markovSeed.ts b/packages/optimizer/src/markovSeed.ts
+index d53e597f..6e9fde1c 100644
+--- a/packages/optimizer/src/markovSeed.ts
++++ b/packages/optimizer/src/markovSeed.ts
+@@ -40,7 +40,7 @@ export function projectPlan(
+     const fp = s.forge === undefined ? 0 : s.forge.fp < 0 ? undefined : remap(s.forge.fp);
+     if (fp === undefined) return undefined;
+     const plain = encodeState(present, blocked, s.jp, s.js, FLAG_NONE, s.rarity);
+-    const j = at.get(s.forge === undefined ? plain : forgedKey(plain, { fp, fjp: s.forge.fjp, fjs: s.forge.fjs }));
++    const j = at.get(s.forge === undefined ? plain : forgedKey(plain, { ...s.forge, fp }));
+     const a = j === undefined ? -1 : seed.act[j]!;
+     return a < 0 ? undefined : seed.actions[a];
+   };
+diff --git a/packages/optimizer/src/markovStages.ts b/packages/optimizer/src/markovStages.ts
+index 9712bd1a..6ade8b3a 100644
+--- a/packages/optimizer/src/markovStages.ts
++++ b/packages/optimizer/src/markovStages.ts
+@@ -48,6 +48,7 @@ export interface Staged extends WithoutLocks {
+ export function withoutLocks(
+   p: McProblem, resolve: (opts: MarkovOptions) => McProblem | Answer, opts: MarkovOptions, refuse: Refuse,
+ ): Staged | { readonly answer: MarkovResult } | undefined {
++  if (p.contempt) return undefined; // what a Contempt leads to is a class of its own, numbered after this
+   if (opts.restartCost !== undefined || opts.lockCeiling !== undefined || opts.solver !== 'policy' || !(p.fracturing || p.forgemarkGrades.length > 0)) return undefined;
+   const { onProgress, ...quiet } = opts;
+   const bare: MarkovOptions = { ...quiet, lockCeiling: 0 };
+diff --git a/packages/optimizer/src/markovState.ts b/packages/optimizer/src/markovState.ts
+index 1ae87b30..6184c932 100644
+--- a/packages/optimizer/src/markovState.ts
++++ b/packages/optimizer/src/markovState.ts
+@@ -214,11 +214,16 @@ export interface ForgeTag {
+   readonly fp: number;
+   readonly fjp: number;
+   readonly fjs: number;
++  /** The side a Contempt made room on (markovContempt.ts). Its own modifier is among `fjp` / `fjs`, on the other one. */
++  readonly room?: 'prefix' | 'suffix';
+ }
+ 
++/** A tag as its key spells it. */
++export const tagOf = (tag: ForgeTag): string => `${tag.fp}.${tag.fjp}.${tag.fjs}${tag.room === undefined ? '' : tag.room === 'prefix' ? '.1' : '.2'}`;
++
+ /** The key of `base` (an `encodeState` key) on an item a reveal forged as `tag`. */
+ export const forgedKey = (base: StateKey, tag: ForgeTag): StateKey =>
+-  `${base}:f${tag.fp}.${tag.fjp}.${tag.fjs}` as StateKey;
++  `${base}:f${tagOf(tag)}` as StateKey;
+ 
+ /**
+  * The BRICK: a reveal fractured a target below its tier (or a mod that blocks one), so no route finishes the
+@@ -255,7 +260,7 @@ export type StateEncoder = typeof encodeState;
+ 
+ /** Read by hand, not with `split` and `Number`: a solve decodes millions of keys. */
+ export const decodeState = (k: StateKey): McState => {
+-  const f = [0, 0, 0, 0, 0, 0, 0, 0, 0]; // present, blocked, jp, js, flagged, rarity; then a forge tag's fp, fjp, fjs
++  const f = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // present, blocked, jp, js, flagged, rarity; then a forge tag's fp, fjp, fjs and room
+   let at = 0;
+   let value = 0;
+   let negative = false;
+@@ -272,7 +277,7 @@ export const decodeState = (k: StateKey): McState => {
+     present: f[0]!, blocked: f[1]!, jp: f[2]!, js: f[3]!, flagged: f[4]!, rarity: RARITY_BY_CODE[f[5]!]!,
+   };
+   if (seen) return { ...base, seen: { at: f[6]!, p: f[7]!, s: f[8]! } };
+-  return at < 6 ? base : { ...base, forge: { fp: f[6]!, fjp: f[7]!, fjs: f[8]! } };
++  return at < 6 ? base : { ...base, forge: { fp: f[6]!, fjp: f[7]!, fjs: f[8]!, ...(f[9] ? { room: f[9] === 1 ? 'prefix' as const : 'suffix' as const } : {}) } };
+ };
+ 
+ /** A state's key — `encodeState` on its fields, with its forge or band suffix when it carries one. */
+@@ -544,6 +549,7 @@ export function classifyStart(
+   let fjs = 0;
+   let bricks = 0;
+   const isMark = (id: string): boolean => { const m = data.mods.get(id); return m !== undefined && isAbyssalMark(m); };
++  let room: ForgeTag['room'];
+   const place = (arr: ItemState['prefixes'], side: 'prefix' | 'suffix'): void => {
+     for (const p of arr) {
+       const fromDesecration = p.desecrated === true || data.mods.get(p.modId)?.source === 'desecrated';
+@@ -562,6 +568,7 @@ export function classifyStart(
+           continue;
+         }
+         if (locked) {
++          room = data.mods.get(p.modId)?.room ?? room;
+           if (side === 'prefix') fjp++;
+           else fjs++;
+           continue;
+@@ -590,5 +597,5 @@ export function classifyStart(
+   place(item.suffixes, 'suffix');
+   const s: McState = { present, blocked, jp, js, flagged, rarity: item.rarity };
+   if (bricks > 0) return decodeState(BRICK_KEY);
+-  return fp === 0 && fjp === 0 && fjs === 0 ? s : { ...s, forge: { fp, fjp, fjs } };
++  return fp === 0 && fjp === 0 && fjs === 0 ? s : { ...s, forge: { fp, fjp, fjs, ...(room ? { room } : {}) } };
+ }
+diff --git a/packages/optimizer/src/removerPick.ts b/packages/optimizer/src/removerPick.ts
+index e1341a31..27f4e203 100644
+--- a/packages/optimizer/src/removerPick.ts
++++ b/packages/optimizer/src/removerPick.ts
+@@ -29,7 +29,8 @@ export function removerSides(
+  * pool, already without the wanted ones) that the item level allows. A tie keeps the first in pool order.
+  * Never the Mark of the Abyssal Lord: the bone after it is not the plain bone the loop prices (`markOutcomes` plays it).
+  * Never one whose mod lands fractured (Essence of the Breach): the next bone could not take it off.
+- * Never one that picks its mod at random (Essence of the Infinite): the loop's next bone replaces the mod BY NAME.
++ * Never one that picks its mod at random (Essence of the Infinite, Potent Liquid Ferocity): the loop's next bone replaces the mod BY NAME,
++ * and one that picks a side takes nothing off this one half the time.
+  */
+ export function cheapestRemover(
+   data: PatchData, prices: Prices, policy: CurrencyPolicy | undefined, ids: readonly string[], level: number,
+@@ -38,7 +39,7 @@ export function cheapestRemover(
+   const pool = { prefixes: ids, suffixes: ids }; // one side's ids: a mod's rivals share its side
+   for (const id of ids) {
+     const m = data.mods.get(id);
+-    if (!m || m.source !== 'perfect_essence' || isAbyssalMark(m) || m.fractures || (m.tiers[0]?.ilvl ?? Infinity) > level) continue;
++    if (!m || m.source !== 'perfect_essence' || isAbyssalMark(m) || m.fractures || m.eitherSide || (m.tiers[0]?.ilvl ?? Infinity) > level) continue;
+     if (essenceRivals(data, pool, m).length > 0) continue;
+     const step: PricedStep = { currency: 'perfect-essence', add: id };
+     if (!stepAvailable(prices, policy, step)) continue;
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index 914d9988..c4c4fcb3 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -3,7 +3,7 @@
+ // engine.ts so the facade stays a thin public API. Pure — each takes a PatchData, never the memoized Engine.
+ 
+ import { excluded, familiesOf, resolveMod, familyAvailable } from '../../packages/engine/src/pool.ts';
+-import { limitsOf, sideLimit } from '../../packages/engine/src/item.ts';
++import { limitsOf, sideLimit, withRoom } from '../../packages/engine/src/item.ts';
+ import { isEssenceMod } from '../../packages/engine/src/probability.ts';
+ import { withRunes } from '../../packages/engine/src/runes.ts';
+ import { gameTierName } from '../../packages/engine/src/tierFit.ts';
+@@ -218,7 +218,9 @@ export function buildItemState(data: PatchData, item: ExistingItem): ItemState {
+   if (!raw) throw new Error(`Unknown base: ${item.baseId}`);
+   // Socketed runes change what the item can hold, and every planner reads those limits off the base —
+   // so they are applied HERE, once, rather than at each of the four call sites that build an item state.
+-  const base = withRunes(raw, item.runes ?? []);
++  // So is a modifier that makes room for another (`Mod.room`).
++  const base = [...item.prefixes, ...item.suffixes].map((m) => data.mods.get(m.modId)?.room).filter((r) => r !== undefined)
++    .reduce(withRoom, withRunes(raw, item.runes ?? []));
+   const place = (inputs: ExistingItem['prefixes']): PlacedMod[] =>
+     inputs.map((m) => {
+       const mod = resolveMod(data, m.modId);
+@@ -536,6 +538,7 @@ export function actionLabel(data: PatchData, action: McAction): string {
+     const suffix = action.mark === 'junk' ? 'any unwanted suffix' : action.mark === 'desecrated' ? 'the desecrated suffix' : 'the blocking suffix';
+     return `Bloodvial of ${action.vial.charAt(0).toUpperCase()}${action.vial.slice(1)} · mark ${suffix}, reveal`;
+   }
++  if (action.currency === 'contempt') return data.mods.get(action.target)?.tiers[0]?.name ?? 'Potent Liquid Contempt';
+   if (action.currency === 'flux') return `${action.flux.charAt(0).toUpperCase()}${action.flux.slice(1)} Flux`;
+   // Its omens named in full, as the step planners name them: "+ Whittling" alone would not say which orb it modifies.
+   if (action.currency === 'chaos') {
+diff --git a/src/lib/engineTypes.ts b/src/lib/engineTypes.ts
+index 1a20deee..997920dc 100644
+--- a/src/lib/engineTypes.ts
++++ b/src/lib/engineTypes.ts
+@@ -392,6 +392,8 @@ export interface EnginePolicyNode {
+    *  in `junkPrefixes` / `junkSuffixes`). `brick`: a wanted mod fractured below its tier — start over. */
+   readonly fractured?: {
+     readonly mods: readonly string[]; readonly junkPrefixes: number; readonly junkSuffixes: number; readonly brick?: true;
++    /** A Potent Liquid Contempt made room for one more on this side. Its own modifier is among the junk of the other. */
++    readonly room?: 'prefix' | 'suffix';
+   };
+   /** Set when the mod a Desecration placed is one of your TARGETS — its text. Blocks re-desecrating
+    *  just the same, which is why keeping it can cost more than it looks. */
+diff --git a/src/lib/pasteItem.ts b/src/lib/pasteItem.ts
+index 988bfa54..a79565bc 100644
+--- a/src/lib/pasteItem.ts
++++ b/src/lib/pasteItem.ts
+@@ -10,6 +10,7 @@ import { resolveMods } from '../../packages/engine/src/resolveMods.ts';
+ import type { ResolvedLine } from '../../packages/engine/src/resolveMods.ts';
+ import { baseNameIndex, findBaseInName } from '../../packages/engine/src/baseLookup.ts';
+ import { resolveMod } from '../../packages/engine/src/pool.ts';
++import { DEFAULT_LIMITS, withRoom } from '../../packages/engine/src/item.ts';
+ import { tierDisplay } from '../../packages/engine/src/tierFit.ts';
+ import { limitsWithRunes, runesFor } from '../../packages/engine/src/runes.ts';
+ import type { ItemBase, ItemLimits } from '../../packages/engine/src/types.ts';
+@@ -283,12 +284,18 @@ export function readPastedItem(
+     unresolved,
+     skipped,
+     runes,
+-    limits: limitsWithRunes(base?.category ?? '', runes, base?.limits),
++    limits: roomyLimits(data, base, rows, limitsWithRunes(base?.category ?? '', runes, base?.limits)),
+     problems,
+     unknownBase,
+   };
+ }
+ 
++/** `limits` with what a modifier on the item made room for (`Mod.room`). */
++function roomyLimits(data: PatchData, base: ItemBase | undefined, rows: readonly PasteRow[], limits: ItemLimits): ItemLimits {
++  const rooms = rows.flatMap((r) => (r.modId === undefined ? [] : data.mods.get(r.modId)?.room ?? []));
++  return base === undefined || rooms.length === 0 ? limits : rooms.reduce(withRoom, { ...base, limits }).limits ?? DEFAULT_LIMITS;
++}
++
+ /** Only a row that knows its mod AND its tier can go on the item. */
+ export const isSettled = (r: PasteRow): boolean => r.modId !== undefined && r.tierDisplay !== undefined;
+ 

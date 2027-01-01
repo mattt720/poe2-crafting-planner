@@ -1,0 +1,13 @@
+{
+  "note": "What each Flux does. Each list says what T1, T2, T3 and so on of that resistance become, as tiers of the one the Flux makes. alsoPicks are the modifiers a Flux can hit too, by family. poe2db lists what they become, all but the last, but the engine doesn't follow it, so nothing that can have one gets a Flux. `desecrated` is the exception: what a Void Flux makes of those kinds from a bone, used while void-flux-hybrids in rules.txt says so. Changed by hand, with its source.",
+  "source": "https://poe2db.tw/us/Void_Flux, \"Mod Equivalencies\". https://www.poe2wiki.net/wiki/Void_Flux says the same of Chaos in all eight tiers",
+  "read": "2026-12-29",
+  "patch": "1.0.1",
+  "fluxes": {
+    "blazing": { "makes": "FireResistance", "from": { "ColdResistance": [1, 2, 3, 4, 5, 6, 7, 8], "LightningResistance": [1, 2, 3, 4, 5, 6, 7, 8] } },
+    "chilling": { "makes": "ColdResistance", "from": { "FireResistance": [1, 2, 3, 4, 5, 6, 7, 8], "LightningResistance": [1, 2, 3, 4, 5, 6, 7, 8] } },
+    "crackling": { "makes": "LightningResistance", "from": { "FireResistance": [1, 2, 3, 4, 5, 6, 7, 8], "ColdResistance": [1, 2, 3, 4, 5, 6, 7, 8] } },
+    "void": { "makes": "ChaosResistance", "desecrated": { "FireAndChaosDamageResistance": 1, "ColdAndChaosDamageResistance": 1, "LightningAndChaosDamageResistance": 1 }, "from": { "FireResistance": [1, 2, 2, 3, 3, 4, 5, 6], "ColdResistance": [1, 2, 2, 3, 3, 4, 5, 6], "LightningResistance": [1, 2, 2, 3, 3, 4, 5, 6] } }
+  },
+  "alsoPicks": ["FireAndChaosDamageResistance", "ColdAndChaosDamageResistance", "LightningAndChaosDamageResistance", "MaximumFireResist", "MaximumColdResist", "MaximumLightningResistance", "MaximumChaosResistance", "MaximumResistances"]
+}

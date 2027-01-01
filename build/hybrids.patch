@@ -1,0 +1,261 @@
+diff --git a/packages/optimizer/src/markovFlux.ts b/packages/optimizer/src/markovFlux.ts
+index 588a636f..fa0ac0eb 100644
+--- a/packages/optimizer/src/markovFlux.ts
++++ b/packages/optimizer/src/markovFlux.ts
+@@ -6,12 +6,18 @@
+ // position of its own: a STAND-IN (`McTarget.standIn`). It is an obstacle in every other way: in no slot, and junk on the
+ // finished item. Its position is present at a tier good enough to turn into what's wanted, and blocked below that.
+ //
+-// NEVER A GAMBLE WITH THE ITEM. The move is only offered where whatever it picks gives the wanted modifier at its tier or better,
++// NEVER A GAMBLE WITH THE ITEM, but for a hybrid (below). The move is only offered where whatever it picks gives the wanted modifier at its tier or better,
+ // and where nothing on the item is a modifier this can't follow: a crafted, desecrated or fractured resistance, or an unwanted
+ // desecrated suffix, which could be a hybrid like "Fire and Chaos". Where it could pick a resistance that is itself
+ // wanted, that one has to be sure to come back the same way (`comesBack`), or be the only one it can pick.
++//
++// HYBRIDS. A Void Flux can be told to take the desecrated "Fire and Chaos" kinds too (`desecrated` in the table). They share one
++// stand-in, because an item holds one desecrated modifier at most, and with them in it an unwanted desecrated suffix can't be one.
++// What comes out is still desecrated (tested in game, 2026-12-29), so it keeps the bone's mark and no second bone works. A Void Flux
++// may gamble with one on the item: if it takes a wanted element instead, that one is Chaos now and the hybrid is junk, which the
++// state says exactly. The other ways on are dear, because no bone works there until the hybrid is gone.
+ 
+-import { isEssenceMod } from '../../engine/src/probability.ts';
++import { carvedInReach, isEssenceMod } from '../../engine/src/probability.ts';
+ import { familiesOf, modTierWeight, resolveMod } from '../../engine/src/pool.ts';
+ import type { ItemBase, ItemState, Mod, PatchData } from '../../engine/src/types.ts';
+ import type { CurrencyPolicy, Prices } from './cost.ts';
+@@ -19,7 +25,7 @@ import { RULES, stepAvailable } from './cost.ts';
+ import type { ActionDef, McAction } from './markovActionTypes.ts';
+ import { actionCostOf, pricedStepOf } from './markovActionTypes.ts';
+ import type { Dist, McState, McTarget, StateEncoder } from './markovState.ts';
+-import { FLAG_JUNK_SUFFIX, addTo, bit, encodeState, flaggedTarget, forgedKey, has, popcount, representative } from './markovState.ts';
++import { FLAG_JUNK_SUFFIX, addTo, bit, encodeState, flagTarget, flaggedTarget, forgedKey, has, popcount, representative } from './markovState.ts';
+ import type { ResolvedCandidate } from './markovSymmetry.ts';
+ 
+ /** What each Flux does, set by the caller (`RULES.fluxes`). Modifiers are named by family. */
+@@ -29,6 +35,8 @@ export interface FluxTable {
+     readonly makes: string;
+     /** By the family it takes: for each of that modifier's tiers, worst first, the tier it becomes, counted the same way. */
+     readonly from: Readonly<Record<string, readonly number[]>>;
++    /** The same for desecrated modifiers it takes, which have one tier. */
++    readonly desecrated?: Readonly<Record<string, number>>;
+   }[];
+   /** Families a Flux may pick too, with results this can't follow. */
+   readonly alsoPicks: readonly string[];
+@@ -38,7 +46,7 @@ export interface FluxTable {
+  * What a craft that wants a resistance makes of Fluxes: the stand-ins it uses, each at its lowest tier (1 is the best), or why it
+  * uses no Flux. `unsafe`: one could pick a modifier this can't follow. `no-room`: the craft wants too much for the model to hold them too.
+  */
+-export type FluxUse = { readonly standIns: readonly { readonly modId: string; readonly tierDisplay: number }[] } | 'unsafe' | 'no-room';
++export type FluxUse = { readonly standIns: readonly { readonly modId: string; readonly tierDisplay: number; readonly hybrid?: true }[] } | 'unsafe' | 'no-room';
+ 
+ /**
+  * Whether a modifier that's in no position is one a Flux might pick and this can't follow: as plain junk no state would show it.
+@@ -49,17 +57,20 @@ export const isOddPick = (mod: Mod): boolean => mod.source !== 'desecrated'
+ 
+ const isPlain = (t: McTarget): boolean => t.mods.length === 1 && t.twin !== true && representative(t).source === 'normal';
+ const familyOf = (t: McTarget): string => familiesOf(representative(t))[0]!;
++/** The stand-in the hybrids share. */
++export const isHybrid = (t: McTarget): boolean => t.standIn === true && representative(t).source === 'desecrated';
+ const available = (prices: Prices, policy: CurrencyPolicy | undefined, flux: string): boolean =>
+   stepAvailable(prices, policy, pricedStepOf({ currency: 'flux', flux }));
+ 
+ /** The resistances a craft that wants `cands` could start a Flux from, each with the worst tier that is good enough. Undefined where no Flux makes any of `cands`. */
+-export function standInsFor({ data, prices, policy, pools, start, cands }: {
++export function standInsFor({ data, prices, policy, pools, start, cands, desecratable }: {
+   readonly data: PatchData;
+   readonly prices: Prices;
+   readonly policy: CurrencyPolicy | undefined;
+   readonly pools: ItemBase['pools'];
+   readonly start: ItemState;
+   readonly cands: readonly ResolvedCandidate[];
++  readonly desecratable: boolean;
+ }): McTarget[] | 'unsafe' | undefined {
+   const table = RULES.fluxes;
+   if (!table) return undefined;
+@@ -82,7 +93,17 @@ export function standInsFor({ data, prices, policy, pools, start, cands }: {
+     return least < 0 ? [] : [{ mods: [{ mod, minIndex: least }], type: mod.type, fractured: false, obstacle: true, standIn: true }];
+   });
+   // One the item level is too low for still counts when another isn't: a Flux could pick it at a tier too low.
+-  return all.some(({ mods: [m] }) => modTierWeight(m!.mod, 0, start.level, m!.minIndex) > 0) ? all : [];
++  const anyPlain = all.some(({ mods: [m] }) => modTierWeight(m!.mod, 0, start.level, m!.minIndex) > 0);
++  // Any hybrid left out could be among the unwanted ones, so it's all of them or none.
++  const hybrids = desecratable ? pools.desecrated.suffixes.map((id) => resolveMod(data, id)).filter((m) => !named.has(m.id) && oddOne(familiesOf(m))) : [];
++  const useful = (m: Mod): boolean => carvedInReach(m, start.level) && used.some((f) => {
++    const made = f.desecrated?.[familiesOf(m)[0]!] ?? -1;
++    const { mod, minIndex } = wanted.get(f.makes)!;
++    return made >= minIndex && mod.tiers[made]!.ilvl <= start.level;
++  });
++  // At item level 81 T1 Chaos can be made and no element is T1, so a hybrid is all that will do.
++  return hybrids.length === 0 || !hybrids.every(useful) ? (anyPlain ? all : [])
++    : [...all, { mods: hybrids.map((mod) => ({ mod, minIndex: 0 })), type: 'suffix', fractured: false, obstacle: true, standIn: true }];
+ }
+ 
+ interface Flux {
+@@ -94,6 +115,8 @@ interface Flux {
+   readonly good: number;
+   /** What rules it out by holding its own kind already. */
+   readonly clash: number;
++  /** Whether it takes the hybrids. */
++  readonly hybrids: boolean;
+ }
+ 
+ /** The Flux moves from a state, for a craft whose stand-ins are all in `list`. */
+@@ -110,14 +133,17 @@ export function createFluxes({ prices, policy, list, classes, encode }: {
+   const inFamily = (t: McTarget, families: readonly string[]): boolean => t.mods.some((m) => familiesOf(m.mod).some((f) => families.includes(f)));
+   // Interchangeable positions are spelt one way whichever is on the item (markovSymmetry.ts), and a Flux has to know which.
+   const shared = maskOf((_, i) => classes.some((c) => c.includes(i)));
++  const hybrid = list.findIndex(isHybrid);
+   const fluxes = table.fluxes.flatMap((f): Flux[] => {
+     const to = list.findIndex((t) => !t.obstacle && isPlain(t) && familyOf(t) === f.makes);
+     const pick = maskOf((t) => inFamily(t, [...Object.keys(f.from), ...table.alsoPicks]));
+     const followed = Object.keys(f.from).every((family) => list.some((t) => isPlain(t) && familyOf(t) === family));
+     if (to < 0 || !followed || !available(prices, policy, f.name) || ((pick | bit(to)) & shared) !== 0) return [];
+-    const good = maskOf((t) => isPlain(t) && (f.from[familyOf(t)]?.[t.mods[0]!.minIndex] ?? -1) >= list[to]!.mods[0]!.minIndex);
++    const least = list[to]!.mods[0]!.minIndex;
++    const hybrids = hybrid >= 0 && list[hybrid]!.mods.every((m) => (f.desecrated?.[familiesOf(m.mod)[0]!] ?? -1) >= least);
++    const good = maskOf((t, i) => (i === hybrid ? hybrids : isPlain(t) && (f.from[familyOf(t)]?.[t.mods[0]!.minIndex] ?? -1) >= least));
+     const action: McAction = { currency: 'flux', flux: f.name };
+-    return [{ action, cost: actionCostOf(prices, action), to, pick, good, clash: maskOf((t) => inFamily(t, [f.makes])) }];
++    return [{ action, cost: actionCostOf(prices, action), to, pick, good, clash: maskOf((t) => inFamily(t, [f.makes])), hybrids }];
+   });
+   if (fluxes.length === 0) return undefined;
+ 
+@@ -139,16 +165,20 @@ export function createFluxes({ prices, policy, list, classes, encode }: {
+     });
+   };
+ 
++  /** Whether it could take a hybrid, and so may take a wanted one instead. */
++  const takesHybrid = (f: Flux, present: number): boolean => f.hybrids && has(present, hybrid);
++
+   return (s) => {
+     // Rare only: a Flux's text says Magic too, but the game refuses those. And what a Hide or Fracturing Orb locked and nobody wanted could be a resistance too: the state doesn't say.
+-    if (s.rarity !== 'rare' || s.flagged === FLAG_JUNK_SUFFIX || (s.forge !== undefined && (s.forge.fp < 0 || s.forge.fjs > 0))) return [];
+-    const unsure = locked | (s.forge?.fp ?? 0) | (flaggedTarget(s.flagged) >= 0 ? bit(flaggedTarget(s.flagged)) : 0);
++    if (s.rarity !== 'rare' || (s.flagged === FLAG_JUNK_SUFFIX && hybrid < 0) || (s.forge !== undefined && (s.forge.fp < 0 || s.forge.fjs > 0))) return [];
++    const marked = flaggedTarget(s.flagged);
+     return fluxes.flatMap((f): ActionDef[] => {
+-      if ((s.blocked & (f.pick | f.clash)) !== 0 || (s.present & f.pick & unsure) !== 0 || !works(f, s.present) || !comesBack(f, s.present)) return [];
++      const unsure = locked | (s.forge?.fp ?? 0) | (marked >= 0 && !(f.hybrids && marked === hybrid) ? bit(marked) : 0);
++      if ((s.blocked & (f.pick | f.clash)) !== 0 || (s.present & f.pick & unsure) !== 0 || !works(f, s.present) || !(takesHybrid(f, s.present) || comesBack(f, s.present))) return [];
+       const picks = list.flatMap((_, i) => (has(s.present & f.pick, i) ? [i] : []));
+       const dist: Dist = new Map();
+       for (const i of picks) {
+-        const to = [after(f, s.present, i), s.blocked, s.jp, s.js, s.flagged, s.rarity] as const;
++        const to = [after(f, s.present, i), s.blocked, s.jp, s.js, i === hybrid ? flagTarget(f.to) : s.flagged, s.rarity] as const;
+         addTo(dist, s.forge === undefined ? encode(...to) : forgedKey(encodeState(...to), s.forge), 1 / picks.length);
+       }
+       return [{ action: f.action, cost: f.cost, dist }];
+diff --git a/packages/optimizer/src/markovLattice.ts b/packages/optimizer/src/markovLattice.ts
+index 2c5021b5..318697df 100644
+--- a/packages/optimizer/src/markovLattice.ts
++++ b/packages/optimizer/src/markovLattice.ts
+@@ -11,7 +11,7 @@ import { classLimits, createForgemark, loopSides } from './markovForgemark.ts';
+ import { fractureActions } from './markovFracture.ts';
+ import { createBloodvial } from './markovBloodvial.ts';
+ import { createContempt } from './markovContempt.ts';
+-import { createFluxes } from './markovFlux.ts';
++import { createFluxes, isHybrid } from './markovFlux.ts';
+ import type { CompiledAction } from './markovCompile.ts';
+ import { createCompiler } from './markovCompile.ts';
+ import type { MarkovOptions } from './markovFromItem.ts';
+@@ -72,7 +72,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+   const rarities: McRarity[] = start.rarity === 'rare' ? ['rare']
+     : start.rarity === 'magic' ? ['magic', 'rare']
+     : ['normal', 'magic', 'rare'];
+-  const allStates = enumerateStates(n, side, desecratable, rarities, conflicts, onlyCanonical, limits, mark !== undefined);
++  const allStates = enumerateStates(n, side, desecratable, rarities, conflicts, onlyCanonical, limits, mark !== undefined, list.findIndex(isHybrid));
+   const unforgedCount = allStates.length;
+ 
+   /*
+@@ -103,7 +103,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+   /** A forged class's states, unforged, as they are numbered. */
+   const statesOf = (tag: ForgeTag): StateKey[] =>
+     enumerateStates(n, side, desecratable, ['rare'], conflicts, undefined,
+-      classLimits(limits, tag), mark !== undefined).filter((base) => {
++      classLimits(limits, tag), mark !== undefined, list.findIndex(isHybrid)).filter((base) => {
+       const st = decodeState(base);
+       return (st.present & tag.fp) === tag.fp && (st.blocked & tag.fp) === 0;
+     });
+diff --git a/packages/optimizer/src/markovProblem.ts b/packages/optimizer/src/markovProblem.ts
+index 28852054..9055ed64 100644
+--- a/packages/optimizer/src/markovProblem.ts
++++ b/packages/optimizer/src/markovProblem.ts
+@@ -31,7 +31,7 @@ import { flagFieldsOf } from './markovRoute.ts';
+ import { resolveSiblings } from './markovSiblings.ts';
+ import { MAX_POSITIONS, fitTwins, positionsWithoutTwins } from './essenceTwins.ts';
+ import type { FluxUse } from './markovFlux.ts';
+-import { standInsFor } from './markovFlux.ts';
++import { isHybrid, standInsFor } from './markovFlux.ts';
+ import type { MarkovOptions, MarkovResult } from './markovFromItem.ts';
+ 
+ /** A phase that answers outright: a refusal, or an item that is already finished. */
+@@ -232,11 +232,12 @@ export function resolveProblem(
+       && targets.some((t) => { const m = resolveMod(data, t.modId); return m.source === 'normal' && hasCatalystTag(m, tag); }));
+   const catalysts = tags.length === 0 ? undefined : { tags, times: opts.catalysts === undefined || opts.catalysts === false ? RULES.catalystTimes ?? CATALYST_TIMES : opts.catalysts };
+   // The resistances a Flux could turn into a wanted one (markovFlux.ts), if the model has room for them.
+-  const forFlux = standInsFor({ data, prices, policy: opts.policy, pools, start, cands });
++  const allForFlux = standInsFor({ data, prices, policy: opts.policy, pools, start, cands, desecratable });
+   const room = MAX_POSITIONS - positionsWithoutTwins(data, pools, targets, cands, desecratable);
++  const forFlux = Array.isArray(allForFlux) && allForFlux.length > room ? allForFlux.filter((t) => !isHybrid(t)) : allForFlux;
+   const standIns = Array.isArray(forFlux) && forFlux.length <= room ? forFlux : [];
+   const fluxes: FluxUse | undefined = !Array.isArray(forFlux) ? forFlux : forFlux.length > room ? 'no-room'
+-    : { standIns: standIns.map(({ mods: [m] }) => ({ modId: m!.mod.id, tierDisplay: m!.mod.tiers.length - m!.minIndex })) };
++    : { standIns: standIns.flatMap((t) => t.mods.map((m) => ({ modId: m.mod.id, tierDisplay: m.mod.tiers.length - m.minIndex, ...(isHybrid(t) && { hybrid: true as const }) }))) };
+   /*
+    * ESSENCE TWINS are offered, not asked for (essenceTwins.ts). Each costs a position, and a craft whose
+    * named targets and their siblings already fill the model must not be refused for an offer the player
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 9560f492..be212813 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -269,15 +269,17 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     const f = RULES.fluxes?.fluxes.find((x) => x.name === name);
+     if (!f || item.rarity !== 'rare') return undefined;
+     const kind = (p: PlacedMod): string => familiesOf(resolveMod(data, p.modId))[0]!;
+-    const could = item.suffixes.filter((p) => f.from[kind(p)] !== undefined);
++    const isHybrid = (p: PlacedMod): boolean => f.desecrated?.[kind(p)] !== undefined && !p.fractured && resolveMod(data, p.modId).source === 'desecrated';
++    const [plain, hybrids] = [item.suffixes.filter((p) => f.from[kind(p)] !== undefined), item.suffixes.filter(isHybrid)];
++    const could = [...plain, ...hybrids];
+     // The plan was to keep away from an item with any of these on it.
+-    if (item.suffixes.some((p) => RULES.fluxes!.alsoPicks.includes(kind(p))) || could.some((p) => p.fractured || isFlagged(p) || resolveMod(data, p.modId).source !== 'normal')) return undefined;
++    if (item.suffixes.some((p) => RULES.fluxes!.alsoPicks.includes(kind(p)) && !isHybrid(p)) || plain.some((p) => p.fractured || isFlagged(p) || resolveMod(data, p.modId).source !== 'normal')) return undefined;
+     const [hit] = pickSome(could, 1);
+     const made = start.base.pools.normal.suffixes.map((id) => resolveMod(data, id)).find((m) => familiesOf(m)[0] === f.makes);
+-    const tier = hit && made?.tiers[f.from[kind(hit)]![resolveMod(data, hit.modId).tiers.findIndex((t) => t.name === hit.tierName)]!];
++    const tier = hit && made?.tiers[isHybrid(hit) ? f.desecrated![kind(hit)]! : f.from[kind(hit)]![resolveMod(data, hit.modId).tiers.findIndex((t) => t.name === hit.tierName)]!];
+     if (!made || !tier) return undefined;
+     const left = { ...item, suffixes: item.suffixes.filter((p) => p !== hit) };
+-    return familyAvailable(data, left, made) ? place(left, 'suffix', { modId: made.id, tierName: tier.name }, item.rarity) : undefined;
++    return familyAvailable(data, left, made) ? place(left, 'suffix', { modId: made.id, tierName: tier.name, ...(isHybrid(hit!) && { desecrated: true }) }, item.rarity) : undefined;
+   };
+   /** A Fracturing Orb (`fractureActions`): one of four or more modifiers no bone placed, evenly, is locked. */
+   const fracture = (item: ItemState): ItemState | undefined => {
+diff --git a/packages/optimizer/src/markovState.ts b/packages/optimizer/src/markovState.ts
+index 6184c932..b5fc5d0b 100644
+--- a/packages/optimizer/src/markovState.ts
++++ b/packages/optimizer/src/markovState.ts
+@@ -390,6 +390,8 @@ export function enumerateStates(
+   limits?: SideLimits,
+   /** The craft can put the Mark of the Abyssal Lord on a Rare: junk on either side can be it. */
+   marks = false,
++  /** The position of the hybrids (markovFlux.ts), if there is one: only a bone puts one on, on a Rare, and nothing blocks it. */
++  hybrid = -1,
+ ): StateKey[] {
+   const out: StateKey[] = [];
+   for (const rarity of rarities) {
+@@ -407,6 +409,7 @@ export function enumerateStates(
+           if (clash) continue;
+         }
+         if (canonical && !canonical(present, blocked, rarity)) continue;
++        if (hybrid >= 0 && (has(blocked, hybrid) || (rarity !== 'rare' && has(present, hybrid)))) continue;
+         const tp = countSide(present, side.prefix) + countSide(blocked, side.prefix);
+         const ts = countSide(present, side.suffix) + countSide(blocked, side.suffix);
+         if (tp > capP || ts > capS) continue;
+@@ -420,6 +423,7 @@ export function enumerateStates(
+               if (js > 0) flags.push(FLAG_JUNK_SUFFIX);
+               for (let i = 0; i < n; i++) if (has(onItem, i)) flags.push(flagTarget(i));
+             }
++            if (hybrid >= 0 && has(present, hybrid)) { out.push(encodeState(present, blocked, jp, js, flagTarget(hybrid), rarity)); continue; }
+             if (marks && rarity === 'rare') {
+               if (jp > 0) flags.push(FLAG_MARK_PREFIX);
+               if (js > 0) flags.push(FLAG_MARK_SUFFIX);

@@ -1,0 +1,20 @@
+{
+  "about": "Which modifier each Delirium emotion puts on which Basic Jewel, by its id in the game's data. RePoE doesn't have it. The Ancient ones are for Time-Lost jewels and left out.",
+  "source": "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/d6633d6/src/Data/LiquidEmotions.lua (MIT, Copyright (c) 2016 David Gowor), exported from the game's data for 1.0 on 2026-12-11",
+  "checked": "all 13 item pages on poe2db.tw, 2026-12-28: every one of the 50 entries is the same. poe2wiki says ten more work on a Diamond too (16 December 2026), which neither of the others has",
+  "gives": {
+    "Diluted Liquid Ire": {"Ruby": "JewelArmour", "Sapphire": "JewelEnergyShield", "Emerald": "JewelEvasion"},
+    "Diluted Liquid Guilt": {"Ruby": "JewelFireDamage", "Sapphire": "JewelColdDamage", "Emerald": "JewelLightningDamage"},
+    "Diluted Liquid Greed": {"Ruby": "JewelPhysicalDamage", "Sapphire": "JewelChaosDamage", "Emerald": "JewelElementalDamage"},
+    "Liquid Paranoia": {"Ruby": "JewelAttackDamage", "Sapphire": "JewelCastSpeed", "Emerald": "JewelAttackSpeed"},
+    "Liquid Envy": {"Ruby": "JewelLifeCost", "Sapphire": "JewelSpellDamage", "Emerald": "JewelCooldownSpeed"},
+    "Liquid Disgust": {"Ruby": "JewelLifeRegeneration", "Sapphire": "JewelManaonKill", "Emerald": "JewelLifeonKill"},
+    "Liquid Despair": {"Ruby": "JewelRageonHit", "Sapphire": "JewelIncreasedDuration", "Emerald": "JewelAilmentEffect"},
+    "Concentrated Liquid Fear": {"Ruby": "JewelCriticalDamage", "Sapphire": "JewelCriticalDamage", "Emerald": "JewelCriticalDamage"},
+    "Concentrated Liquid Suffering": {"Ruby": "JewelMaximumRage", "Sapphire": "JewelAreaofEffect", "Emerald": "JewelMovementSpeed"},
+    "Concentrated Liquid Isolation": {"Ruby": "JewelMaximumFireResistance", "Sapphire": "JewelMaximumColdResistance", "Emerald": "JewelMaximumLightningResistance", "Diamond": "CraftedJewelMaximumChaosResistance"},
+    "Potent Liquid Ferocity": {"Ruby": ["CraftedJewelPrefixEffect", "CraftedJewelSuffixEffect"], "Sapphire": ["CraftedJewelPrefixEffect", "CraftedJewelSuffixEffect"], "Emerald": ["CraftedJewelPrefixEffect", "CraftedJewelSuffixEffect"], "Diamond": ["CraftedJewelPrefixEffect", "CraftedJewelSuffixEffect"]},
+    "Potent Liquid Contempt": {"Ruby": ["CraftedJewelAdditionalPrefixAllowed", "CraftedJewelAdditionalSuffixAllowed"], "Sapphire": ["CraftedJewelAdditionalPrefixAllowed", "CraftedJewelAdditionalSuffixAllowed"], "Emerald": ["CraftedJewelAdditionalPrefixAllowed", "CraftedJewelAdditionalSuffixAllowed"], "Diamond": ["CraftedJewelAdditionalPrefixAllowed", "CraftedJewelAdditionalSuffixAllowed"]},
+    "Potent Liquid Melancholy": {"Ruby": "CraftedJewelDebilitateOnHitWhileEmeraldSapphireSocketed", "Sapphire": "CraftedJewelExposureOnHitWhileRubyEmeraldSocketed", "Emerald": "CraftedJewelBlindOnHitWhileRubySapphireSocketed"}
+  }
+}

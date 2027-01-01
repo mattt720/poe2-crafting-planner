@@ -1,0 +1,857 @@
+diff --git a/packages/engine/src/item.ts b/packages/engine/src/item.ts
+index a4bedfb3..5fcd77f8 100644
+--- a/packages/engine/src/item.ts
++++ b/packages/engine/src/item.ts
+@@ -53,6 +53,16 @@ export const withRoom = (base: ItemBase, room: 'prefix' | 'suffix'): ItemBase =>
+   return { ...base, limits: room === 'prefix' ? { ...limits, prefixes: limits.prefixes + 1 } : { ...limits, suffixes: limits.suffixes + 1 } };
+ };
+ 
++/** An item with one more closed Forgemark on a side, or with one gone (`by` -1): it keeps the slot, and no list of modifiers shows it. */
++export const withMark = (item: ItemState, side: 'prefix' | 'suffix', by: 1 | -1 = 1): ItemState => {
++  const limits = limitsOf(item.base);
++  const { prefix, suffix } = item.marks ?? { prefix: 0, suffix: 0 };
++  const { marks: _, ...rest } = item;
++  const marks = side === 'prefix' ? { prefix: prefix + by, suffix } : { prefix, suffix: suffix + by };
++  const room = side === 'prefix' ? { prefixes: limits.prefixes - by } : { suffixes: limits.suffixes - by };
++  return { ...rest, ...(marks.prefix + marks.suffix > 0 ? { marks } : {}), base: { ...item.base, limits: { ...limits, ...room } } };
++};
++
+ /** A fresh white (normal, unmodified) item on `base` at `level` (default 100, matching Java). */
+ export function whiteItem(base: ItemBase, level = 100): ItemState {
+   return { base, level, rarity: 'normal', prefixes: [], suffixes: [] };
+diff --git a/packages/engine/src/types.ts b/packages/engine/src/types.ts
+index a85aa72f..4057e821 100644
+--- a/packages/engine/src/types.ts
++++ b/packages/engine/src/types.ts
+@@ -233,6 +233,8 @@ export interface ItemState {
+   readonly suffixes: readonly PlacedMod[];
+   /** Whether the item currently carries a desecrated mod (gates the Omen of Light). Default false. */
+   readonly desecrated?: boolean;
++  /** Closed Forgemarks on each side. Each keeps a slot, which `base` leaves out of its limits (`withMark`). */
++  readonly marks?: { readonly prefix: number; readonly suffix: number };
+ }
+ 
+ /**
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index cf4c288b..f992184d 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -36,6 +36,10 @@ export const RULES = {
+   markFloor: 100 * MARK_FLOOR_SHARE,
+   /** A Forgemark reveals a modifier on the side it was put on. Off: on either, as an Exalted Orb's lands. */
+   marksKeepSide: true,
++  /** An item with a closed Forgemark on can be crafted on, takes a Fracturing Orb, and is reforged later (`waiting` in markovForgemark.ts). */
++  marksWait: false,
++  /** Such a mark frees what it replaced: the family, the bone's place and the crafted place. Off: only plain junk is marked to wait. */
++  marksFree: true,
+   /** How many times likelier catalysts make their tag, in place of `CATALYST_TIMES`: that one is an estimate. */
+   catalystTimes: undefined as number | undefined,
+   /** A Bloodvial works on a Magic item too. One video shows it (single source). */
+diff --git a/packages/optimizer/src/markovActionTypes.ts b/packages/optimizer/src/markovActionTypes.ts
+index ba29f0c0..ac52ed2c 100644
+--- a/packages/optimizer/src/markovActionTypes.ts
++++ b/packages/optimizer/src/markovActionTypes.ts
+@@ -87,6 +87,13 @@ export type McAction =
+     /** Which Forgemark the base takes — read only to NAME it (the price is `pricesForBase`'s). */
+     readonly material: ForgemarkMaterial;
+   }
++  // A Forgemark put on one modifier and left closed: a junk one, the one a bone placed, or the one at a position (markovForgemark.ts).
++  | {
++    readonly currency: 'mark'; readonly strength: ExaltStrength; readonly side: 'prefix' | 'suffix';
++    readonly what: 'junk' | 'desecrated' | number; readonly material: ForgemarkMaterial;
++  }
++  // The reforge that opens every closed one, with a Fracturing Orb used first where `orb` is set.
++  | { readonly currency: 'reforge'; readonly prefixes: number; readonly suffixes: number; readonly orb?: true }
+   // A Fracturing Orb (markovFracture.ts): one modifier of a Rare with four or more, picked at random, is locked for good.
+   | { readonly currency: 'fracture' }
+   // A Bloodvial (markovBloodvial.ts): `mark` is the suffix it takes the place of, any unwanted one no bone placed, the desecrated
+@@ -174,6 +181,10 @@ export function pricedStepOf(action: McAction): PricedStep {
+       return { currency: 'essence', add: action.target, essenceLevel: action.level };
+     case 'forgemark':
+       return { currency: 'forgemark', tier: action.strength, marks: { length: forgemarkCount(action) }, ...(action.fracture ? { fracture: true as const } : {}) };
++    case 'mark':
++      return { currency: 'forgemark', tier: action.strength, marks: { length: 1 } };
++    case 'reforge': // only its Fracturing Orb costs anything: see `actionCostOf`
++      return { currency: 'fracture' };
+     case 'transmute':
+     case 'augment':
+     case 'regal':
+@@ -213,6 +224,7 @@ export const forgemarkCount = (a: Extract<McAction, { readonly currency: 'forgem
+  */
+ export function actionCostOf(prices: Prices, action: McAction): number {
+   if (action.currency === 'restart') return action.cost;
++  if (action.currency === 'reforge' && !action.orb) return 0;
+   return stepCost(prices, pricedStepOf(action));
+ }
+ 
+@@ -222,14 +234,14 @@ export function actionCostOf(prices: Prices, action: McAction): number {
+  * base rather than anything on the sheet. Read by markovUses.ts to count each currency a plan uses.
+  */
+ export function actionPriceParts(prices: Prices, action: McAction): PricePart[] {
+-  if (action.currency === 'restart') return [];
++  if (action.currency === 'restart' || (action.currency === 'reforge' && !action.orb)) return [];
+   return stepPriceParts(prices, pricedStepOf(action));
+ }
+ 
+ /** Whether the player can play this action — the same permission the linear planner's steps get. */
+ export function allowsAction(policy: CurrencyPolicy | undefined, action: McAction): boolean {
+   // Nobody can "not own" the ability to start over, so there is nothing for a policy to exclude.
+-  if (action.currency === 'restart') return true;
++  if (action.currency === 'restart' || (action.currency === 'reforge' && !action.orb)) return true;
+   return allowsStep(policy, pricedStepOf(action));
+ }
+ 
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index 3b35874f..e9c4b0e0 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -122,12 +122,23 @@ export interface ActionSpaceParams {
+   readonly catalysts?: { readonly tags: readonly CatalystTag[]; readonly times: number; readonly slotMasks: readonly number[] };
+   /** Every item in this space holds a fractured modifier already (`RULES.breachOnFractured`). */
+   readonly locked?: boolean;
++  /**
++   * Closed Forgemarks on each side of every item in this space, and the space of an item with one fewer there. A Chaos Orb and an
++   * Annulment take one off as readily as a modifier (`removals`). Whatever else removes at random isn't offered where it could.
++   */
++  readonly closed?: { readonly prefix: number; readonly suffix: number; readonly without: (side: 'prefix' | 'suffix') => Reroll };
+   /** Another space's rolls (`createRolls`), where the two differ only in what is fractured and how much a side holds. */
+   readonly rolls?: Rolls;
+   /** An Essence that only fills a free position (`fillerOutcomes`), per side. Built by `essenceFillers`. */
+   readonly fillers?: EssenceFillers;
+ }
+ 
++/** What a Chaos Orb needs of the space its item is in once something has come off: the item's key there, and what rolls onto it. */
++export interface Reroll {
++  readonly keyOf: (s: McState) => StateKey;
++  readonly refill: (s: McState, floor: number) => Dist;
++}
++
+ /**
+  * Build the action space for one solve. Returns `actionsOf`, which yields every action available in a
+  * given state together with its cost and outcome distribution — the only thing the solver needs.
+@@ -139,6 +150,8 @@ export function createActionSpace(params: ActionSpaceParams): {
+   /** One random modifier gone, or one off one side, and which positions hold a crafted one: what a Contempt reads (markovContempt.ts). */
+   removeOutcomes: (s: McState, constrainTo?: 'prefix' | 'suffix') => Dist;
+   craftedPositions: number;
++  /** For a space with one more closed Forgemark. */
++  reroll: Reroll;
+   /** For another space's `rolls`. */
+   rolls: Rolls;
+   /** Where one add from a state can land. */
+@@ -158,6 +171,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+   // an interchangeable pair are one state. `addTo` already sums duplicates, so the collapse is free.
+   const encodeState: StateEncoder = params.encode ?? encodeStateRaw;
+   const fixedJunk = params.fixedJunk ?? { prefix: 0, suffix: 0 };
++  const { closed } = params;
+ 
+   const sameSide = params.siblings?.sameSide ?? [];
+   const blocks = params.siblings?.blocks ?? new Map<string, number>();
+@@ -261,7 +275,13 @@ export function createActionSpace(params: ActionSpaceParams): {
+    * a Chaos cannot touch a desecrated mod. That ruling was RETRACTED by the user in the same
+    * conversation and the retraction was missed, so it shipped. See docs/validation.md.
+    */
+-  const removeOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix'): Dist => {
++  const removeOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix'): Dist => (marksOn(constrainTo) > 0 ? new Map() : modifierOff(s, constrainTo).out);
++
++  /** Closed Forgemarks a removal of this side, or of either, could hit. */
++  const marksOn = (sd?: 'prefix' | 'suffix'): number => (closed === undefined ? 0 : sd === undefined ? closed.prefix + closed.suffix : closed[sd]);
++
++  /** One of the modifiers gone, never a closed mark: where that leads, and how many there were to hit. */
++  const modifierOff = (s: McState, constrainTo?: 'prefix' | 'suffix'): { readonly out: Dist; readonly total: number } => {
+     const presentRem: number[] = [];
+     const blockedRem: number[] = [];
+     for (let i = 0; i < n; i++) {
+@@ -274,7 +294,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+     const jsRem = constrainTo === 'prefix' ? 0 : s.js;
+     const total = presentRem.length + blockedRem.length + jpRem + jsRem;
+     const out: Dist = new Map();
+-    if (total <= 0) return out;
++    if (total <= 0) return { out, total: 0 };
+     // Removing the flagged mod frees the item to be desecrated again, so every branch has to say
+     // whether it took that one.
+     const flaggedIdx = flaggedTarget(s.flagged);
+@@ -304,6 +324,30 @@ export function createActionSpace(params: ActionSpaceParams): {
+     };
+     junk(jpRem, 'prefix');
+     junk(jsRem, 'suffix');
++    return { out, total };
++  };
++
++  const reroll: Reroll = {
++    keyOf: (s) => encodeState(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity),
++    refill: (s, floor) => addOutcomes(s, floor, undefined, s.rarity, undefined, true),
++  };
++
++  /**
++   * What a Chaos Orb or an Annulment takes off, each with the space the item is in after it. A closed Forgemark is hit as
++   * readily as a modifier, and then the item has one fewer.
++   */
++  const removals = (s: McState, constrainTo?: 'prefix' | 'suffix'): { readonly mid: McState; readonly p: number; readonly on: Reroll }[] => {
++    const { out, total } = modifierOff(s, constrainTo);
++    const marks = marksOn(constrainTo);
++    const loose = [...out].map(([key, p]) => ({ mid: decodeState(key), p: marks === 0 ? p : p * total / (total + marks), on: reroll }));
++    if (marks === 0) return loose;
++    const sides = (['prefix', 'suffix'] as const).filter((sd) => (constrainTo ?? sd) === sd && closed![sd] > 0);
++    return [...loose, ...sides.map((sd) => ({ mid: s, p: closed![sd] / (total + marks), on: closed!.without(sd) }))];
++  };
++  const annulOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix'): Dist => {
++    if (marksOn(constrainTo) === 0) return removeOutcomes(s, constrainTo);
++    const out: Dist = new Map();
++    for (const { mid, p, on } of removals(s, constrainTo)) addTo(out, on.keyOf(mid), p);
+     return out;
+   };
+ 
+@@ -337,13 +381,11 @@ export function createActionSpace(params: ActionSpaceParams): {
+   /** Chaos = remove one uniformly-random mod, of one side under an Omen of Erasure, then add one weighted mod of level `floor`
+    *  or more, on either side of the freed item. */
+   const chaosOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix', floor = 0): Dist => {
+-    const removals = removeOutcomes(s, constrainTo);
+     const out: Dist = new Map();
+-    for (const [midKey, pRem] of removals) {
+-      const mid = decodeState(midKey);
+-      const adds = addOutcomes(mid, floor, undefined, mid.rarity, undefined, true);
++    for (const { mid, p: pRem, on } of removals(s, constrainTo)) {
++      const adds = on.refill(mid, floor);
+       if (adds.size === 0 && floor > 0) return new Map(); // an item too low for this orb: not a cheap Annulment
+-      if (adds.size === 0) { addTo(out, midKey, pRem); continue; } // no add possible → just the removal
++      if (adds.size === 0) { addTo(out, on.keyOf(mid), pRem); continue; } // no add possible → just the removal
+       for (const [toKey, pAdd] of adds) addTo(out, toKey, pRem * pAdd);
+     }
+     return out;
+@@ -557,7 +599,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+   const perfectEssenceOutcomes = (s: McState, i: number, constrainTo?: 'prefix' | 'suffix'): Dist => {
+     const t = list[i]!;
+     if (limits.crafted === 0) return new Map(); // a Contempt is the one it may hold, even with nothing else on the item
+-    if (representative(t).fractures && params.locked && !RULES.breachOnFractured) return new Map();
++    if (representative(t).fractures && (closed !== undefined || (params.locked && !RULES.breachOnFractured))) return new Map(); // nobody knows if it works beside a closed mark
+     if (representative(t).eitherSide) return constrainTo === undefined ? eitherSideOutcomes(s, i) : new Map();
+     const out: Dist = new Map();
+     if (has(s.present, i) || has(s.blocked, i)) return out;
+@@ -571,7 +613,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+     const removals = removeOutcomes(s, sideOpen ? constrainTo : t.type);
+     if (removals.size === 0) {
+       // Nothing removable: only legal when the item is genuinely empty, which is the deterministic add.
+-      const empty = s.present === 0 && s.blocked === 0 && s.jp === 0 && s.js === 0 && s.flagged === FLAG_NONE;
++      const empty = closed === undefined && s.present === 0 && s.blocked === 0 && s.jp === 0 && s.js === 0 && s.flagged === FLAG_NONE;
+       const gives = empty ? [i, ...rivalsAt(i)] : [];
+       for (const j of gives) addTo(out, encodeState(bit(j), 0, 0, 0, FLAG_NONE, s.rarity), 1 / gives.length);
+       return out;
+@@ -878,7 +920,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+       }
+     }
+     for (const constrainTo of [undefined, 'prefix', 'suffix'] as const) {
+-      push({ currency: 'annul', ...(constrainTo ? { side: constrainTo } : {}) }, removeOutcomes(s, constrainTo));
++      push({ currency: 'annul', ...(constrainTo ? { side: constrainTo } : {}) }, annulOutcomes(s, constrainTo));
+     }
+     if (lightOk) push({ currency: 'annul', light: true }, lightOutcomes(s));
+     if (greaterExaltOk) {
+@@ -886,7 +928,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+     }
+     // The Exalted Orb's ladder of minimum levels is the Chaos Orb's too, as Whittling reads it. An omen only where both sides have
+     // something to lose: elsewhere it changes nothing, and working that out costs as much as a real move.
+-    const chooses = erasures.length > 0 && removeOutcomes(s, 'prefix').size > 0 && removeOutcomes(s, 'suffix').size > 0;
++    const chooses = erasures.length > 0 && (['prefix', 'suffix'] as const).every((sd) => marksOn(sd) > 0 || removeOutcomes(s, sd).size > 0);
+     for (const constrainTo of chooses ? [undefined, ...erasures] : [undefined]) {
+       for (const grade of chaosGrades) {
+         push({ currency: 'chaos', ...(grade === 'base' ? {} : { strength: grade }), ...(constrainTo ? { side: constrainTo } : {}) },
+@@ -948,5 +990,5 @@ export function createActionSpace(params: ActionSpaceParams): {
+     return acts;
+   };
+ 
+-  return { actionsOf, removeOutcomes, craftedPositions, addOutcomes: (s, floor, reveal, side) => addOutcomes(s, floor, side, s.rarity, undefined, false, reveal), rolls, landingsOf, removalsOf: removeOutcomes, boneOn: desecrateDraw };
++  return { actionsOf, removeOutcomes, craftedPositions, addOutcomes: (s, floor, reveal, side) => addOutcomes(s, floor, side, s.rarity, undefined, false, reveal), reroll, rolls, landingsOf, removalsOf: removeOutcomes, boneOn: desecrateDraw };
+ }
+diff --git a/packages/optimizer/src/markovForgemark.ts b/packages/optimizer/src/markovForgemark.ts
+index f1724bc2..6ffc2cf7 100644
+--- a/packages/optimizer/src/markovForgemark.ts
++++ b/packages/optimizer/src/markovForgemark.ts
+@@ -44,13 +44,13 @@ import type { SideLimits } from '../../engine/src/item.ts';
+ import { FORGEMARK_FLOOR } from '../../engine/src/types.ts';
+ import type { CurrencyPolicy, Prices } from './cost.ts';
+ import { RULES, stepIsPriced } from './cost.ts';
+-import type { ActionDef, ActionSpaceParams, ExaltStrength, McAction } from './markovActions.ts';
++import type { ActionDef, ActionSpaceParams, ExaltStrength, McAction, Reroll } from './markovActions.ts';
+ import { actionCostOf, allowsAction, createActionSpace, pricedStepOf } from './markovActions.ts';
+-import { FRACTURE_MIN_MODS, lockable } from './markovFracture.ts';
++import { FRACTURE_MIN_MODS, lockable, locksOn } from './markovFracture.ts';
+ import type { Dist, ForgeTag, McState, McTarget, SideIndex, StateKey } from './markovState.ts';
+ import {
+-  BRICK_KEY, FLAG_JUNK_PREFIX, FLAG_JUNK_SUFFIX, FLAG_NONE, addTo, bit, decodeState, encodeState, flaggedTarget, forgedKey,
+-  has, popcount, representative, tagOf,
++  BRICK_KEY, closedOn, FLAG_JUNK_PREFIX, FLAG_JUNK_SUFFIX, FLAG_NONE, addTo, bit, decodeState, encodeState, flaggedTarget, forgedKey,
++  has, markSideOf, popcount, representative, tagOf,
+ } from './markovState.ts';
+ 
+ /** At most this many marks per move: a pruning, not a rule (the game takes any number). See `loopSides`. */
+@@ -84,6 +84,9 @@ export const FORGEMARK_GRADES: readonly { readonly strength: ExaltStrength; read
+ 
+ /** No mark on what a bone placed. */
+ const NO_BONE = { prefix: 0, suffix: 0 } as const;
++/** At most this many closed marks at once: two dead modifiers is what the streamers' route uses. A pruning, the game has no limit. */
++const MAX_CLOSED = 2;
++const keyOfGrade = (g: ExaltStrength): string => FORGEMARK_GRADES.find((x) => x.strength === g)!.key;
+ 
+ type ForgemarkAction = Extract<McAction, { readonly currency: 'forgemark' }>;
+ 
+@@ -102,14 +105,22 @@ export interface ForgemarkParams extends ActionSpaceParams {
+   readonly twoMarks: { readonly prefix: boolean; readonly suffix: boolean };
+   /** Sides where junk locked in leaves no finished item: a reveal with any chance of it is not offered (`stranded`, markovLattice.ts). */
+   readonly noJunkOn?: { readonly prefix: boolean; readonly suffix: boolean };
+-  /** A Fracturing Orb may be used on the marked item where the whole move costs less than this (`lockCeiling`). Absent ⇒ never. */
++  /** A Fracturing Orb may be used on the marked item where the whole move costs less than this (`lockCeiling`). Absent ⇒ never: not beside marks that wait, which do the same and more. */
+   readonly orbBelow?: number;
++  /** How many closed marks a side may carry while the item is crafted on: the finished item's free slots there, two at most. 0 without `RULES.marksWait`. */
++  readonly mayWait?: { readonly prefix: number; readonly suffix: number };
++  /** The craft may use a Fracturing Orb. */
++  readonly fracturing?: boolean;
++  /** Whether no item with this locked in is a finished one: given only where the item can't be started over, and a reforge that may lead there is not offered. */
++  readonly strands?: (tag: ForgeTag) => boolean;
++  /** How the item with nothing fractured and no closed mark is keyed: what a mark that's taken off leads back to. */
++  readonly plain?: ActionSpaceParams['encode'];
+ }
+ 
+-/** What a side still holds once this is locked in. A Contempt made room for one more on a side, and is the one crafted modifier the item may hold. */
++/** What a side still holds once this is locked in. A Contempt made room for one more on a side, and is the one crafted modifier the item may hold. A closed mark keeps its slot. */
+ export function classLimits<L extends SideLimits & { readonly crafted?: number }>(limits: L, tag: ForgeTag): L {
+   const more = (sd: 'prefix' | 'suffix'): number => (tag.room === sd ? 1 : 0);
+-  return { ...limits, prefixes: limits.prefixes + more('prefix') - tag.fjp, suffixes: limits.suffixes + more('suffix') - tag.fjs, ...(tag.room ? { crafted: 0 } : {}) };
++  return { ...limits, prefixes: limits.prefixes + more('prefix') - tag.fjp - (tag.wp ?? 0), suffixes: limits.suffixes + more('suffix') - tag.fjs - (tag.ws ?? 0), ...(tag.room ? { crafted: 0 } : {}) };
+ }
+ 
+ /** One forged class: its action space and what finishing in it takes. */
+@@ -121,9 +132,11 @@ export interface ForgedClass {
+ 
+ export function createForgemark(params: ForgemarkParams): {
+   forgemarkActions: (s: McState) => ActionDef[];
++  /** On an item with closed marks, or one that could take the first: another mark, or the reforge. */
++  waitingActions: (s: McState) => ActionDef[];
+   classOf: (tag: ForgeTag) => ForgedClass;
+ } {
+-  const { list, side, limits, twoMarks, grades, material, prices, policy, restart, orbBelow, noJunkOn, ...rest } = params;
++  const { list, side, limits, twoMarks, mayWait = { prefix: 0, suffix: 0 }, fracturing = false, grades, material, prices, policy, restart, orbBelow, noJunkOn, strands, ...rest } = params;
+   const n = list.length;
+   // The reveal's draw is an Exalt's add, on the mark's own side, at the grade's floor — named raw, so the result can
+   // be read back position by position. The canonicalising encoder may swap interchangeable positions,
+@@ -299,16 +312,88 @@ export function createForgemark(params: ForgemarkParams): {
+     return acts;
+   };
+ 
+-  const classes = new Map<string, ForgedClass>();
+-  const classOf = (tag: ForgeTag): ForgedClass => {
++  // MARKS THAT WAIT (`RULES.marksWait`). A mark can stay closed while the item is crafted on. It keeps its slot, and frees the
++  // family, the bone's place and the crafted place of what it replaced. A Chaos Orb or an Annulment can take it off again, and
++  // nothing else that could is offered. So an item with closed marks is a class of its own like a forged one, with fewer slots a side.
++  // Of the grades, only the cheapest waits.
++  const waitGrade = [...grades].sort((x, y) => (prices.currency[keyOfGrade(x)] ?? Infinity) - (prices.currency[keyOfGrade(y)] ?? Infinity))[0];
++  const waiting = waitGrade !== undefined && mayWait.prefix + mayWait.suffix > 0;
++
++  /** Put one more mark on: the state without the modifier it takes the place of, in the class with that mark. */
++  const markMoves = (s: McState): ActionDef[] => {
++    const acts: ActionDef[] = [];
++    const flagIdx = flaggedTarget(s.flagged);
++    const mark = (sd: 'prefix' | 'suffix', what: 'junk' | 'desecrated' | number, left: McState): void => {
++      const [wp, ws] = [(s.forge?.wp ?? 0) + (sd === 'prefix' ? 1 : 0), (s.forge?.ws ?? 0) + (sd === 'suffix' ? 1 : 0)];
++      if ((sd === 'prefix' ? wp > mayWait.prefix : ws > mayWait.suffix) || wp + ws > MAX_CLOSED) return;
++      const action: McAction = { currency: 'mark', strength: waitGrade!, side: sd, what, material };
++      if (!allowsAction(policy, action) || !stepIsPriced(prices, pricedStepOf(action))) return;
++      const key = forgedKey(encodeState(left.present, left.blocked, left.jp, left.js, left.flagged, 'rare'), { fp: 0, fjp: 0, fjs: 0, wp, ws });
++      acts.push({ action, cost: actionCostOf(prices, action), dist: new Map([[key, 1]]) });
++    };
++    const flagJunk = { prefix: s.flagged === FLAG_JUNK_PREFIX, suffix: s.flagged === FLAG_JUNK_SUFFIX };
++    for (const sd of ['prefix', 'suffix'] as const) {
++      const less = sd === 'prefix' ? { ...s, jp: s.jp - 1 } : { ...s, js: s.js - 1 };
++      if (flagJunk[sd] && RULES.marksFree) mark(sd, 'desecrated', { ...less, flagged: FLAG_NONE });
++      if ((sd === 'prefix' ? s.jp : s.js) > (flagJunk[sd] ? 1 : 0)) mark(sd, 'junk', less);
++    }
++    for (let i = 0; RULES.marksFree && i < n; i++) {
++      const t = list[i]!;
++      const unwanted = has(s.blocked, i) || (has(s.present, i) && (t.standIn || t.obstacle) && !t.fractured);
++      if (unwanted) mark(t.type, i, { ...s, present: s.present & ~bit(i), blocked: s.blocked & ~bit(i), flagged: i === flagIdx ? FLAG_NONE : s.flagged });
++    }
++    return acts;
++  };
++
++  /** The reforge that opens every closed mark, with a Fracturing Orb first where `orb`. */
++  const reforge = (s: McState, orb: boolean): ActionDef[] => {
++    const { wp = 0, ws = 0 } = s.forge!;
++    const plain: McState = { present: s.present, blocked: s.blocked, jp: s.jp, js: s.js, flagged: s.flagged, rarity: s.rarity };
++    const action: McAction = { currency: 'reforge', prefixes: wp, suffixes: ws, ...(orb ? { orb: true } : {}) };
++    if (orb && (!allowsAction(policy, action) || !stepIsPriced(prices, pricedStepOf(action)))) return [];
++    const locks = orb ? locksOn(plain, list, restart !== undefined, wp + ws) : [{ tag: 'mark' as const, p: 1, off: 0 }];
++    if (locks.length === 0) return [];
++    // `reveal` takes the marked modifiers off itself: here they left when they were marked.
++    const opened = reveal({ ...plain, jp: s.jp + wp, js: s.js + ws }, wp, ws, 0, FORGEMARK_FLOOR[waitGrade!]);
++    if (!opened || (opened.brick > 0 && !restart)) return [];
++    const dist: Dist = new Map();
++    let brick = 0;
++    for (const { tag, p, off } of locks) {
++      if (tag === 'brick') { brick += p; continue; }
++      brick += p * opened.brick;
++      for (const [key, q] of opened.dist) {
++        const to = decodeState(key);
++        const got = tag === 'mark' ? { fp: 0, fjp: 0, fjs: 0 } : tag;
++        const tagged = { fp: to.forge!.fp | got.fp, fjp: to.forge!.fjp + got.fjp, fjs: to.forge!.fjs + got.fjs };
++        if (strands?.(tagged)) return [];
++        addTo(dist, forgedKey(encodeState(to.present & ~off, to.blocked & ~off, to.jp - (off ? 0 : got.fjp), to.js - (off ? 0 : got.fjs), to.flagged, 'rare'), tagged), p * q);
++      }
++    }
++    if (brick > 0) addTo(dist, BRICK_KEY, brick);
++    return [{ action, cost: actionCostOf(prices, action), dist }];
++  };
++
++  const waitingActions = (s: McState): ActionDef[] => {
++    if (!waiting || s.rarity !== 'rare' || markSideOf(s) !== undefined || (s.forge !== undefined && closedOn(s.forge) === 0)) return [];
++    if (list.some((t, i) => t.fractured && has(s.present, i))) return [];
++    return [...markMoves(s), ...(s.forge === undefined ? [] : [...reforge(s, false), ...(fracturing ? reforge(s, true) : [])])];
++  };
++
++  let unmarked: Reroll | undefined;
++  const classes = new Map<string, ForgedClass & { readonly reroll: Reroll }>();
++  /** The space of an item with this many closed marks and nothing fractured. */
++  const closedSpace = (wp: number, ws: number): Reroll => (wp + ws > 0 ? classOf({ fp: 0, fjp: 0, fjs: 0, wp, ws }).reroll
++    : (unmarked ??= createActionSpace({ ...params, encode: params.plain ?? encodeState }).reroll));
++  const classOf = (tag: ForgeTag): ForgedClass & { readonly reroll: Reroll } => {
+     const id = tagOf(tag);
+     const known = classes.get(id);
+     if (known) return known;
+     const own = classLimits(limits, tag);
+     const more = (sd: 'prefix' | 'suffix'): number => (tag.room === sd ? 1 : 0);
++    const [wp, ws] = [tag.wp ?? 0, tag.ws ?? 0];
+     const { remover: _, ...uncrafted } = params;
+-    const { actionsOf } = createActionSpace({
+-      ...(tag.room ? uncrafted : params), locked: true,
++    const { actionsOf, reroll } = createActionSpace({
++      ...(tag.room ? uncrafted : params), locked: true, ...(wp + ws > 0 ? { closed: { prefix: wp, suffix: ws, without: (sd) => (sd === 'prefix' ? closedSpace(wp - 1, ws) : closedSpace(wp, ws - 1)) } } : {}),
+       list: list.map((t, i) => (has(tag.fp, i) ? { ...t, fractured: true } : t)),
+       limits: own,
+       // A Contempt's own modifier never rolls, so it keeps nothing out of the pool.
+@@ -316,10 +401,10 @@ export function createForgemark(params: ForgemarkParams): {
+       encode: (present, blocked, jp, js, flagged, rarity) =>
+         forgedKey(encodeState(present, blocked, jp, js, flagged, rarity), tag),
+     });
+-    const made: ForgedClass = { tag, actionsOf, limits: own };
++    const made = { tag, reroll, actionsOf: wp + ws > 0 ? (s: McState) => [...actionsOf(s), ...waitingActions(s)] : actionsOf, limits: own };
+     classes.set(id, made);
+     return made;
+   };
+ 
+-  return { forgemarkActions, classOf };
++  return { forgemarkActions, waitingActions, classOf };
+ }
+diff --git a/packages/optimizer/src/markovFracture.ts b/packages/optimizer/src/markovFracture.ts
+index 85f370d5..46e7d4f0 100644
+--- a/packages/optimizer/src/markovFracture.ts
++++ b/packages/optimizer/src/markovFracture.ts
+@@ -50,6 +50,23 @@ export function lockable(s: McState, list: readonly McTarget[]): {
+   };
+ }
+ 
++/** One thing the orb can lock, and how often: a wanted position or junk on a side; a closed Forgemark, which the reforge opens anyway; or what ends the craft. */
++export interface Lock { readonly tag: ForgeTag | 'mark' | 'brick'; readonly p: number; readonly off: number }
++
++/** What the orb can lock on `s`, `closed` Forgemarks included, or nothing where it can't be used. */
++export function locksOn(s: McState, list: readonly McTarget[], canRestart: boolean, closed: number): Lock[] {
++  const { present, blocked, spare, jp, js } = lockable(s, list);
++  const n = present.length + blocked.length + spare.length + jp + js + closed;
++  if (n < FRACTURE_MIN_MODS || (blocked.length > 0 && !canRestart)) return [];
++  const [onPrefix, onSuffix] = [{ fp: 0, fjp: 1, fjs: 0 }, { fp: 0, fjp: 0, fjs: 1 }];
++  return [
++    ...present.map((i) => ({ tag: { fp: bit(i), fjp: 0, fjs: 0 }, p: 1 / n, off: 0 })),
++    ...spare.map((i) => ({ tag: list[i]!.type === 'prefix' ? onPrefix : onSuffix, p: 1 / n, off: bit(i) })),
++    { tag: onPrefix, p: jp / n, off: 0 }, { tag: onSuffix, p: js / n, off: 0 },
++    { tag: 'mark' as const, p: closed / n, off: 0 }, { tag: 'brick' as const, p: blocked.length / n, off: 0 },
++  ].filter((l) => l.p > 0);
++}
++
+ /** The Fracturing Orb from `s`, or none where the item cannot take one. */
+ export function fractureActions(s: McState, list: readonly McTarget[], prices: Prices, canRestart: boolean): ActionDef[] {
+   if (s.rarity !== 'rare' || s.forge !== undefined) return [];
+diff --git a/packages/optimizer/src/markovLattice.ts b/packages/optimizer/src/markovLattice.ts
+index 318697df..7d7e7f2c 100644
+--- a/packages/optimizer/src/markovLattice.ts
++++ b/packages/optimizer/src/markovLattice.ts
+@@ -5,8 +5,9 @@
+ import { bossOmenAllowed, forgemarkMaterialFor } from '../../engine/src/probability.ts';
+ import type { ActionDef } from './markovActions.ts';
+ import { createActionSpace } from './markovActions.ts';
++import { RULES } from './cost.ts';
+ import type { ForgeTag, McRarity, McState, StateKey } from './markovState.ts';
+-import { BRICK_KEY, FLAG_NONE, bit, decodeState, enumerateStates, forgedKey, markSideOf, popcount, tagOf } from './markovState.ts';
++import { BRICK_KEY, FLAG_NONE, bit, closedOn, decodeState, enumerateStates, forgedKey, markSideOf, popcount, tagOf } from './markovState.ts';
+ import { classLimits, createForgemark, loopSides } from './markovForgemark.ts';
+ import { fractureActions } from './markovFracture.ts';
+ import { createBloodvial } from './markovBloodvial.ts';
+@@ -30,6 +31,9 @@ const WHOLE_BELOW = 20_000;
+ /** The share of the building that finding the forged classes takes, where there are any: about a tenth on a six-modifier Amulet. */
+ const FORGING_SHARE = 0.1;
+ 
++/** How many wanted modifiers a craft that can use a Flux needs before its Forgemarks may wait. */
++const FLUX_AND_MARKS = 4;
++
+ /** The craft already built without locks (markovFromItem.ts): its moves are taken over, and `fits` says whether this many states are worth building. */
+ export interface WithoutLocks { readonly lattice: BuiltLattice; readonly fits: (states: number) => boolean }
+ 
+@@ -112,14 +116,24 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+     return popcount(s.present & carvedMask) <= 1 && isGoal(s);
+   };
+   /** No item with this locked in is a finished one. More junk locked in never makes room for one. */
+-  const strands = (tag: ForgeTag): boolean => !statesOf(tag).some((base) => finishedIn(base, tag));
++  const strandedAs = new Map<string, boolean>();
++  const strands = (tag: ForgeTag): boolean => {
++    const id = tagOf(tag);
++    const known = strandedAs.get(id) ?? !statesOf(tag).some((base) => finishedIn(base, tag));
++    strandedAs.set(id, known);
++    return known;
++  };
+   // Built only where a Forgemark or a Fracturing Orb is in play, so every other craft keeps its lattice to the state.
+   const material = forgemarkMaterialFor(start.base.category);
++  // Beside Fluxes, closed marks double the time, and saved 0.4% at most on 10 crafts with three wanted modifiers (14% on one with four, 2026-12-29).
++  const wanted = limits.prefixes + limits.suffixes - spare.prefixes - spare.suffixes;
++  const wait = RULES.marksWait && (typeof p.fluxes !== 'object' || wanted >= FLUX_AND_MARKS);
+   const forge = (forgemarkGrades.length === 0 && !fracturing && !p.contempt) || material === undefined ? undefined
+-    : createForgemark({ ...spaceParams, rolls, grades: forgemarkGrades, material,
+-      ...(opts.restartCost === undefined ? { noJunkOn: { prefix: strands({ fp: 0, fjp: 1, fjs: 0 }), suffix: strands({ fp: 0, fjp: 0, fjs: 1 }) } } : {}),
++    : createForgemark({ ...spaceParams, plain: encode, rolls, grades: forgemarkGrades, material, fracturing,
++      mayWait: wait ? { prefix: Math.min(2, spare.prefixes), suffix: Math.min(2, spare.suffixes) } : { prefix: 0, suffix: 0 },
++      ...(opts.restartCost === undefined ? { strands, noJunkOn: { prefix: strands({ fp: 0, fjp: 1, fjs: 0 }), suffix: strands({ fp: 0, fjp: 0, fjs: 1 }) } } : {}),
+       twoMarks: loopSides(remover, opts.fullSideRules, spare, list),
+-      ...(fracturing && opts.markedFracture !== false ? { orbBelow: opts.lockCeiling ?? Infinity } : {}) });
++      ...(fracturing && opts.markedFracture !== false && !RULES.marksWait ? { orbBelow: opts.lockCeiling ?? Infinity } : {}) });
+ 
+   const goalKeys = new Set<StateKey>();
+   /** What finishing costs in a forged goal: its fractured junk fills slots `fillCostOf` counts as empty. */
+@@ -177,7 +191,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       if (goalKeys.has(key)) continue;
+       const s = decodeState(key);
+       if (markSideOf(s) !== undefined) continue; // its next move is the bone
+-      const defs = [...(contempt?.(s) ?? []), ...forge.forgemarkActions(s), ...(fracturing ? fractureActions(s, list, prices, opts.restartCost !== undefined) : [])];
++      const defs = [...(contempt?.(s) ?? []), ...forge.forgemarkActions(s), ...forge.waitingActions(s), ...(fracturing ? fractureActions(s, list, prices, opts.restartCost !== undefined) : [])];
+       if (defs.length === 0) continue;
+       forging[i] = defs;
+       for (const def of defs) {
+@@ -191,7 +205,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+     // An item there is only one of is never locked where a lock may strand it: a class with no finished item costs Infinity, and
+     // so does any move that can land there. So neither is built. They were 58% of the states of a held Ring (2026-12-30).
+     if (!restartOnly) {
+-      const stranded = new Set([...tags].filter(([, t]) => strands(t)).map(([id]) => id));
++      const stranded = new Set([...tags].filter(([, t]) => closedOn(t) === 0 && strands(t)).map(([id]) => id));
+       if (stranded.size > 0) {
+         const reached = new Set<string>();
+         forging.forEach((defs, i) => {
+@@ -209,12 +223,17 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       if (crowded()) return tooBig();
+       const cls = forge.classOf(tag);
+       const first = allStates.length;
+-      let finishes = false;
++      const waits = closedOn(tag) > 0;
++      let finishes = waits; // not itself, but the reforge leads on
+       for (const base of statesOf(tag)) {
++        const st = decodeState(base);
++        // The same item with its marks off has to be one that can come up: an orb can take them off.
++        if (waits && !idxOfState.has(encode(st.present, st.blocked, st.jp, st.js, st.flagged, 'rare'))) continue;
+         const key = forgedKey(base, tag);
+         const s: McState = { ...decodeState(base), forge: tag };
+         idxOfState.set(key, allStates.length);
+         allStates.push(key);
++        if (waits) for (const def of forge.waitingActions(s)) for (const k of def.dist.keys()) { const t = decodeState(k).forge!; if (t.fp < 0) brick = true; else if (!tags.has(tagOf(t))) tags.set(tagOf(t), t); } // a Map read while it grows reaches these too
+         if (finishedIn(base, tag)) { finishes = true; goalKeys.add(key); forgedFill.set(key, Math.max(0, fillCostOf(s) - (tag.fjp + tag.fjs) * perSlot)); }
+       }
+       classes.push({ first, end: allStates.length, actionsOf: !finishes && restartOnly ? () => restartOnly : fluxActions ? (s) => [...cls.actionsOf(s), ...fluxActions(s)] : cls.actionsOf });
+@@ -318,7 +337,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+     return undefined;
+   };
+   const wrong = restartOnly || N <= WHOLE_BELOW ? everything() : fromTheItem();
+-  if (wrong) return fail(wrong);
++  if (wrong) throw new Error(wrong); // a fault of ours: failing here had a plan without bones answer in its place
+   if (memory.ranOut) return tooBig();
+   if (clock.ranOut) return tooSlow();
+   const { compiled, cheapestAction, widestOffer } = compiler.result();
+diff --git a/packages/optimizer/src/markovMethod.ts b/packages/optimizer/src/markovMethod.ts
+index 64d88c96..bbdfa9e4 100644
+--- a/packages/optimizer/src/markovMethod.ts
++++ b/packages/optimizer/src/markovMethod.ts
+@@ -759,7 +759,7 @@ export function specOf(t: Pick<RouteTable, 'positions' | 'slotMasks'>, a: McActi
+   switch (a.currency) {
+     case 'restart': return { currency: 'restart' };
+     case 'chaos': return a.whittling || a.strength ? undefined : { currency: 'chaos', ...(a.side ? { side: a.side } : {}) };
+-    case 'forgemark': case 'fracture': case 'greater-exalt': case 'bloodvial': case 'flux': case 'contempt': return undefined; // no rule names these yet (v1)
++    case 'forgemark': case 'mark': case 'reforge': case 'fracture': case 'greater-exalt': case 'bloodvial': case 'flux': case 'contempt': return undefined; // no rule names these yet (v1)
+     case 'exalt': { // nor a catalysed Exalt
+       if (a.catalyst !== undefined) return undefined;
+       return { currency: 'exalt', strength: a.strength, ...(a.side ? { side: a.side } : {}) };
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 729c9037..4261a181 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -21,7 +21,7 @@ import { familiesOf, familyAvailable, floorFor, modTierWeight, resolveMod } from
+ import {
+   ALCHEMY_MOD_COUNT, ANCIENT_BONE_FLOOR, DESECRATION_OFFER_COUNT, essenceRivals, isEssenceMod, lowestLevelMods,
+ } from '../../engine/src/probability.ts';
+-import { limitsOf, sideLimit, withRoom } from '../../engine/src/item.ts';
++import { limitsOf, sideLimit, withMark, withRoom } from '../../engine/src/item.ts';
+ import { hasCatalystTag } from './markovCatalyst.ts';
+ import type { McAction } from './markovActions.ts';
+ import { RULES, markFloorAt } from './cost.ts';
+@@ -191,7 +191,22 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+   const limits = limitsOf(start.base);
+   const level = start.level;
+ 
+-  const { add, remove, place, pickTier, capOf } = createItemDraws(data, start, rng, valued, rolled);
++  const { add, remove: takeOff, place, pickTier, capOf } = createItemDraws(data, start, rng, valued, rolled);
++  /** Whether a move other than those was played that could have taken a closed Forgemark off. No plan has one, so the replay declines. */
++  let hitMark = false;
++  const remove: typeof takeOff = (item, side, lowest) => {
++    if (item.marks && (side === undefined || item.marks[side] > 0)) hitMark = true;
++    return takeOff(item, side, lowest);
++  };
++  /** A Chaos Orb's or an Annulment's removal: a closed Forgemark goes as readily as a modifier (`removals` in markovActions.ts). */
++  const removeAny = (item: ItemState, side?: AffixType): ItemState => {
++    const { prefix, suffix } = item.marks ?? { prefix: 0, suffix: 0 };
++    const marks = [...Array<AffixType>(side === 'suffix' ? 0 : prefix).fill('prefix'), ...Array<AffixType>(side === 'prefix' ? 0 : suffix).fill('suffix')];
++    if (marks.length === 0) return takeOff(item, side);
++    const loose = [...(side === 'suffix' ? [] : item.prefixes), ...(side === 'prefix' ? [] : item.suffixes)].filter((p) => !p.fractured).length;
++    const hit = marks[Math.floor(rng() * (marks.length + loose))];
++    return hit ? withMark(item, hit, -1) : takeOff(item, side);
++  };
+ 
+   /** The mod a Desecration placed: marked by the bone, or from the desecrated pool (`classifyStart`'s rule). */
+   const isFlagged = (p: PlacedMod): boolean => p.desecrated === true || data.mods.get(p.modId)?.source === 'desecrated';
+@@ -199,7 +214,9 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+    * The item's state and the key the policy files it under. A plan that can Forgemark or use a Fracturing Orb began with nothing
+    * fractured, so a fractured mod is one of theirs: its state carries the tag, spelt raw as the forged classes are.
+    */
+-  const forging = [...policy.values()].some((a) => a.currency === 'forgemark' || a.currency === 'fracture' || a.currency === 'contempt');
++  const forging = [...policy.values()].some((a) => a.currency === 'forgemark' || a.currency === 'fracture' || a.currency === 'contempt' || a.currency === 'mark');
++  /** The grade of every mark that waits: a plan uses one (`waitGrade` in markovForgemark.ts). */
++  const waitGrade = [...policy.values()].flatMap((a) => (a.currency === 'mark' ? [a.strength] : []))[0];
+   /** With a Bloodvial no Hide or Fracturing Orb is in play, so what else is fractured is the wrong Bloodforged modifier. */
+   const vials = [...policy.values()].some((a) => a.currency === 'bloodvial');
+   const stateOf = (item: ItemState): McState => {
+@@ -249,6 +266,33 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     }
+     return it;
+   };
++  /** A Forgemark put on one modifier and left closed (`markMoves`): the modifier goes, and the mark keeps its slot. */
++  const mark = (a: Extract<McAction, { readonly currency: 'mark' }>, item: ItemState): ItemState | undefined => {
++    const on = a.side === 'prefix' ? item.prefixes : item.suffixes;
++    if (item.rarity !== 'rare' || [...item.prefixes, ...item.suffixes].some((p) => p.fractured)) return undefined;
++    const fits = on.filter((p) => (typeof a.what === 'number' ? idxOf.get(p.modId) === a.what || blocks.get(p.modId) === a.what
++      : isJunk(p) && isFlagged(p) === (a.what === 'desecrated')));
++    const [hit] = pickSome(fits, 1);
++    return hit && withMark({ ...item, prefixes: item.prefixes.filter((p) => p !== hit), suffixes: item.suffixes.filter((p) => p !== hit) }, a.side);
++  };
++  /** The reforge that opens every closed one, a Fracturing Orb first where the plan has one: a mark it picks is opened all the same. */
++  const reforge = (a: Extract<McAction, { readonly currency: 'reforge' }>, item: ItemState): ItemState | undefined | 'nothing-rolls' => {
++    const { prefix, suffix } = item.marks ?? { prefix: 0, suffix: 0 };
++    if (prefix !== a.prefixes || suffix !== a.suffixes || prefix + suffix === 0) return undefined;
++    const { marks: _, ...rest } = item;
++    let it: ItemState | undefined = { ...rest, base: start.base };
++    if (a.orb) {
++      const open = [...item.prefixes, ...item.suffixes].filter((p) => !isFlagged(p));
++      if (open.length + prefix + suffix < FRACTURE_MIN_MODS) return undefined;
++      const hit = open[Math.floor(rng() * (open.length + prefix + suffix))];
++      const lock = (arr: readonly PlacedMod[]): PlacedMod[] => arr.map((p) => (p === hit ? { ...p, fractured: true } : p));
++      it = { ...it, prefixes: lock(it.prefixes), suffixes: lock(it.suffixes) };
++    }
++    for (const sd of [...Array<AffixType>(prefix).fill('prefix'), ...Array<AffixType>(suffix).fill('suffix')]) {
++      it = it && add(it, FORGEMARK_FLOOR[waitGrade!], RULES.marksKeepSide ? sd : undefined, 'rare', true);
++    }
++    return it ?? 'nothing-rolls';
++  };
+   /** A Bloodvial (markovBloodvial.ts): the marked suffix goes and one of the vial's own modifiers comes, fractured. */
+   const bloodvial = (a: Extract<McAction, { readonly currency: 'bloodvial' }>, item: ItemState): ItemState | undefined | 'nothing-rolls' => {
+     if (item.rarity === 'normal' || [...item.prefixes, ...item.suffixes].some((p) => p.fractured)) return undefined;
+@@ -425,7 +469,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         return it;
+       }
+       case 'annul': {
+-        if (!action.light) return remove(item, action.side);
++        if (!action.light) return removeAny(item, action.side);
+         // An Omen of Light takes the mod a Desecration placed, for certain (`lightOutcomes`).
+         const flagged = [...item.prefixes, ...item.suffixes].find(isFlagged);
+         return flagged ? { ...item, prefixes: item.prefixes.filter((p) => p !== flagged), suffixes: item.suffixes.filter((p) => p !== flagged) } : undefined;
+@@ -437,13 +481,17 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         if (floor > level) return undefined; // the game refuses the orb on an item below its minimum level
+         // Remove — the lowest-level mod under an Omen of Whittling — then roll one at base strength on
+         // what is left; if nothing can roll, the removal stands alone, exactly as `chaosOutcomes` has it.
+-        const mid = action.whittling ? remove(item, undefined, new Set(lowestLevelMods(data, item, action.side))) : remove(item, action.side);
++        const mid = action.whittling ? remove(item, undefined, new Set(lowestLevelMods(data, item, action.side))) : removeAny(item, action.side);
+         return add(mid, floor, undefined, mid.rarity) ?? mid;
+       }
+       case 'restart':
+         return start;
+       case 'forgemark':
+         return forgemark(action, item);
++      case 'mark':
++        return mark(action, item);
++      case 'reforge':
++        return reforge(action, item);
+       case 'fracture':
+         return fracture(item);
+       case 'bloodvial':
+@@ -487,13 +535,17 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     }
+   };
+ 
+-  /** The plan's move, with another remover where the item can't take that one. It only clears the desecrated mod's slot, so any will do. */
++  /**
++   * The plan's move, with another remover where the item can't take that one. It only clears the desecrated mod's slot, so any will do.
++   * Where every one's family is locked on the item already, which the plan can't see, there is no way on: it is started over.
++   */
+   const playable = (action: McAction | undefined, item: ItemState): McAction | undefined => {
+     if (action?.currency !== 'perfect-essence' || !action.remover) return action;
+     const left = { ...item, prefixes: item.prefixes.filter((p) => !isFlagged(p)), suffixes: item.suffixes.filter((p) => !isFlagged(p)) };
+     const named = resolveMod(data, action.target);
+-    const other = familyAvailable(data, left, named) ? undefined : removerOn?.(named.type, left);
+-    return other === undefined ? action : { ...action, target: other };
++    if (familyAvailable(data, left, named)) return action;
++    const other = removerOn?.(named.type, left);
++    return other !== undefined ? { ...action, target: other } : restartCost === undefined ? action : { currency: 'restart', cost: restartCost };
+   };
+ 
+   const holds = (item: ItemState, w: { readonly id: string; readonly min?: number; readonly max?: number }): boolean => {
+@@ -637,6 +689,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+       } else {
+         next = play(action, item);
+       }
++      if (hitMark) return { ok: false, reason: `the route plays a ${action.currency} that could take a closed Forgemark off` };
+       if (next === undefined) return { ok: false, reason: `the route plays a ${action.currency} move the replay does not model` };
+       if (next === 'nothing-rolls') {
+         return { ok: false, reason: `the policy played a ${action.currency} where nothing on the real item can roll` };
+diff --git a/packages/optimizer/src/markovRoute.ts b/packages/optimizer/src/markovRoute.ts
+index 7e007613..2006fdd0 100644
+--- a/packages/optimizer/src/markovRoute.ts
++++ b/packages/optimizer/src/markovRoute.ts
+@@ -17,7 +17,7 @@ import type { BandInfo, LevelRange } from './markovLevels.ts';
+ import { levelsOf } from './markovLevels.ts';
+ import type { McRarity, McState, ObstacleMasks, StateKey } from './markovState.ts';
+ import {
+-  FLAG_JUNK_PREFIX, FLAG_JUNK_SUFFIX, decodeState, flaggedTarget, has, markSideOf, popcount, slotsFilled, ownIn,
++  FLAG_JUNK_PREFIX, FLAG_JUNK_SUFFIX, closedOn, decodeState, flaggedTarget, has, markSideOf, popcount, slotsFilled, ownIn,
+ } from './markovState.ts';
+ 
+ export interface PolicyNode {
+@@ -68,6 +68,8 @@ export interface PolicyNode {
+     /** The side a Contempt made room on (markovContempt.ts). Its own modifier is among the junk of the other. */
+     readonly room?: 'prefix' | 'suffix';
+   };
++  /** Closed Forgemarks on each side (`marksWait`): nothing is fractured until the reforge opens them. */
++  readonly closed?: { readonly prefixes: number; readonly suffixes: number };
+   /** Set when the mod a Desecration placed is JUNK, naming the side it sits on. It blocks
+    *  re-desecrating until it is removed. */
+   readonly desecratedJunk?: 'prefix' | 'suffix';
+@@ -403,7 +405,7 @@ function tableReader(t: RouteTable, endsAtRestart: boolean) {
+       blocked: named(st.blocked),
+       ...((st.present & obstacleMask) !== 0 ? { obstacles: named(st.present & obstacleMask) } : {}),
+       junkPrefixes: st.jp, junkSuffixes: st.js, rarity: st.rarity, ...levelsAt(st),
+-      ...(st.forge ? { fractured: st.forge.fp < 0 ? { mods: [], junkPrefixes: 0, junkSuffixes: 0, brick: true as const }
++      ...(closedOn(st.forge) > 0 ? { closed: { prefixes: st.forge!.wp ?? 0, suffixes: st.forge!.ws ?? 0 } } : st.forge ? { fractured: st.forge.fp < 0 ? { mods: [], junkPrefixes: 0, junkSuffixes: 0, brick: true as const }
+         : { mods: named(st.forge.fp), junkPrefixes: st.forge.fjp, junkSuffixes: st.forge.fjs, ...(st.forge.room ? { room: st.forge.room } : {}) } } : {}),
+       ...flagFieldsOf(st, t.positions, t.obstacles),
+       isStart, isGoal, ...(isRestart ? { isRestart: true as const } : {}),
+diff --git a/packages/optimizer/src/markovState.ts b/packages/optimizer/src/markovState.ts
+index b5fc5d0b..cc42cb12 100644
+--- a/packages/optimizer/src/markovState.ts
++++ b/packages/optimizer/src/markovState.ts
+@@ -216,10 +216,16 @@ export interface ForgeTag {
+   readonly fjs: number;
+   /** The side a Contempt made room on (markovContempt.ts). Its own modifier is among `fjp` / `fjs`, on the other one. */
+   readonly room?: 'prefix' | 'suffix';
++  /** Closed Forgemarks on each side: nothing is fractured yet, and each keeps its slot (`waiting` in markovForgemark.ts). */
++  readonly wp?: number;
++  readonly ws?: number;
+ }
+ 
++/** How many closed Forgemarks an item carries. */
++export const closedOn = (tag: ForgeTag | undefined): number => (tag?.wp ?? 0) + (tag?.ws ?? 0);
++
+ /** A tag as its key spells it. */
+-export const tagOf = (tag: ForgeTag): string => `${tag.fp}.${tag.fjp}.${tag.fjs}${tag.room === undefined ? '' : tag.room === 'prefix' ? '.1' : '.2'}`;
++export const tagOf = (tag: ForgeTag): string => `${tag.fp}.${tag.fjp}.${tag.fjs}${closedOn(tag) > 0 ? `.0.${tag.wp ?? 0}.${tag.ws ?? 0}` : tag.room === undefined ? '' : tag.room === 'prefix' ? '.1' : '.2'}`;
+ 
+ /** The key of `base` (an `encodeState` key) on an item a reveal forged as `tag`. */
+ export const forgedKey = (base: StateKey, tag: ForgeTag): StateKey =>
+@@ -260,7 +266,7 @@ export type StateEncoder = typeof encodeState;
+ 
+ /** Read by hand, not with `split` and `Number`: a solve decodes millions of keys. */
+ export const decodeState = (k: StateKey): McState => {
+-  const f = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // present, blocked, jp, js, flagged, rarity; then a forge tag's fp, fjp, fjs and room
++  const f = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // present, blocked, jp, js, flagged, rarity; then a forge tag's fp, fjp, fjs, room and closed marks
+   let at = 0;
+   let value = 0;
+   let negative = false;
+@@ -277,7 +283,7 @@ export const decodeState = (k: StateKey): McState => {
+     present: f[0]!, blocked: f[1]!, jp: f[2]!, js: f[3]!, flagged: f[4]!, rarity: RARITY_BY_CODE[f[5]!]!,
+   };
+   if (seen) return { ...base, seen: { at: f[6]!, p: f[7]!, s: f[8]! } };
+-  return at < 6 ? base : { ...base, forge: { fp: f[6]!, fjp: f[7]!, fjs: f[8]!, ...(f[9] ? { room: f[9] === 1 ? 'prefix' as const : 'suffix' as const } : {}) } };
++  return at < 6 ? base : { ...base, forge: { fp: f[6]!, fjp: f[7]!, fjs: f[8]!, ...(f[9] ? { room: f[9] === 1 ? 'prefix' as const : 'suffix' as const } : {}), ...(f[10] || f[11] ? { wp: f[10]!, ws: f[11]! } : {}) } };
+ };
+ 
+ /** A state's key — `encodeState` on its fields, with its forge or band suffix when it carries one. */
+@@ -467,7 +473,7 @@ export function isAccepting(
+   /** A Magic item holding every slot is finished too (`MarkovOptions.magicCounts`). */
+   magicCounts = false,
+ ): boolean {
+-  if ((s.rarity !== 'rare' && !(magicCounts && s.rarity === 'magic')) || isBrick(s)) return false;
++  if ((s.rarity !== 'rare' && !(magicCounts && s.rarity === 'magic')) || isBrick(s) || closedOn(s.forge) > 0) return false; // a closed Forgemark is opened first, which costs nothing
+   // An obstacle on the item is a mod the player did not ask for, which is what junk is — it merely
+   // also happens to block a target. So it counts against the free slots exactly as junk does, and so
+   // does junk a Forgemark reveal fractured (`ForgeTag`), which `jp` / `js` leave out.
+@@ -601,5 +607,6 @@ export function classifyStart(
+   place(item.suffixes, 'suffix');
+   const s: McState = { present, blocked, jp, js, flagged, rarity: item.rarity };
+   if (bricks > 0) return decodeState(BRICK_KEY);
++  if (item.marks) return { ...s, forge: { fp, fjp, fjs, wp: item.marks.prefix, ws: item.marks.suffix } };
+   return fp === 0 && fjp === 0 && fjs === 0 ? s : { ...s, forge: { fp, fjp, fjs, ...(room ? { room } : {}) } };
+ }
+diff --git a/packages/optimizer/src/markovUses.ts b/packages/optimizer/src/markovUses.ts
+index 6690a7aa..9aea11ce 100644
+--- a/packages/optimizer/src/markovUses.ts
++++ b/packages/optimizer/src/markovUses.ts
+@@ -94,6 +94,8 @@ function orbOf(a: McAction): McAction {
+     case 'chaos': return { currency: 'chaos', ...(a.strength ? { strength: a.strength } : {}) };
+     // One Forgemark of its grade, whatever it marked: each mark spends one (`stepPriceParts`).
+     case 'forgemark': return { currency: 'forgemark', strength: a.strength, markJp: 0, markJs: 0, markBlocked: 0, material: a.material };
++    case 'mark': return { currency: 'forgemark', strength: a.strength, markJp: 0, markJs: 0, markBlocked: 0, material: a.material };
++    case 'reforge': return a.orb ? { currency: 'fracture' } : a;
+     default: return a;
+   }
+ }
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index c4c4fcb3..fae2716c 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -533,6 +533,11 @@ export function actionLabel(data: PatchData, action: McAction): string {
+     ].filter((x) => x !== '');
+     return marks.length > 0 ? `${name} · mark ${marks.join(' + ')}, ${action.fracture ? `use a ${FRACTURING_ORB}, ` : ''}reveal` : name;
+   }
++  if (action.currency === 'mark') {
++    const what = action.what === 'junk' ? `any unwanted ${action.side}` : action.what === 'desecrated' ? 'the desecrated mod' : `the blocking ${action.side}`;
++    return `${forgemarkName(action.material, action.strength)} · mark ${what}, leave it closed`;
++  }
++  if (action.currency === 'reforge') return action.orb ? `${FRACTURING_ORB} · then reforge the closed marks` : 'Reforge the closed marks';
+   if (action.currency === 'fracture') return FRACTURING_ORB;
+   if (action.currency === 'bloodvial') {
+     const suffix = action.mark === 'junk' ? 'any unwanted suffix' : action.mark === 'desecrated' ? 'the desecrated suffix' : 'the blocking suffix';
+@@ -695,6 +700,7 @@ function mapNode(
+     present: nd.present.map(position),
+     blocked: nd.blocked.map(position),
+     ...(nd.obstacles ? { obstacles: nd.obstacles.map(position) } : {}),
++    ...(nd.closed ? { closed: nd.closed } : {}),
+     junkPrefixes: nd.junkPrefixes,
+     junkSuffixes: nd.junkSuffixes,
+     rarity: nd.rarity,
+diff --git a/src/lib/engineTypes.ts b/src/lib/engineTypes.ts
+index 997920dc..45f0359d 100644
+--- a/src/lib/engineTypes.ts
++++ b/src/lib/engineTypes.ts
+@@ -372,6 +372,8 @@ export interface EnginePolicyNode {
+   /** Mods nobody asked for that hold a target's family from the other side, or two targets' at once
+    *  (markovSiblings.ts). Junk that also blocks. Absent when there are none. */
+   readonly obstacles?: readonly PolicyMod[];
++  /** Closed Forgemarks on each side. */
++  readonly closed?: { readonly prefixes: number; readonly suffixes: number };
+   readonly junkPrefixes: number;
+   readonly junkSuffixes: number;
+   /** What a plan with the Omen of Whittling remembers of the levels on the item (`PolicyNode.levels`). */

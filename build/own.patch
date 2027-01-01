@@ -1,0 +1,35 @@
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index 3a4ecee9..3face812 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -56,6 +56,8 @@ export const RULES = {
+   fluxes: undefined as FluxTable | undefined,
+   /** Whether an essence whose modifier lands fractured (`Mod.fractures`) works on an item that has a fractured one already. */
+   breachOnFractured: false,
++  /** The unwanted modifiers a held item came with are told apart (markovOwn.ts). Off: an average one takes their place, as for one that rolls later. */
++  ownJunk: true,
+   /** A finished item has nothing fractured on it that nobody asked for. A Hide or a Fracturing Orb that leaves something like that means starting over. */
+   noFracturedJunk: false,
+   /** With a Necromancy omen, a bone takes a modifier off that side when it's full, and lands there. Off: such a bone isn't used on a full side. */
+diff --git a/src/lib/engine.ts b/src/lib/engine.ts
+index a60dd730..49f7362a 100644
+--- a/src/lib/engine.ts
++++ b/src/lib/engine.ts
+@@ -24,7 +24,7 @@ import {
+ // because the UI has to DESCRIBE desecration differently on armour, not just cost it differently.
+ export { bossOmenAllowed };
+ import {
+-  cheapestEssenceLevel, currencyKey, essenceLevelOf, indexPrices, pricesForBase, stepAvailable, stepCost, stepIsPriced,
++  RULES, cheapestEssenceLevel, currencyKey, essenceLevelOf, indexPrices, pricesForBase, stepAvailable, stepCost, stepIsPriced,
+   type CurrencyPolicy, type PricedStep, type Prices, type PricesFile,
+ } from '../../packages/optimizer/src/cost.ts';
+ import { withOwnPrices, type OwnPrices } from '../../packages/optimizer/src/ownPrices.ts';
+@@ -451,7 +451,7 @@ export function optimizeItemMarkov(
+  * without: nothing read says the omen works on one, and no Essence gives a tablet the Mark. A caller that says otherwise is obeyed.
+  */
+ const asGear = (state: ItemState, opts: MarkovOptions): MarkovOptions =>
+-  (state.base.category === TABLET_CATEGORY ? { ownJunk: true, ...opts } : { whittling: true, abyssalMark: true, ownJunk: true, ...opts });
++  (state.base.category === TABLET_CATEGORY ? { ownJunk: RULES.ownJunk, ...opts } : { whittling: true, abyssalMark: true, ownJunk: RULES.ownJunk, ...opts });
+ 
+ /** Whether a solve on this base ends with that second pass: the sheet prices the omen, and the player has not excluded it. */
+ export const playsWhittling = (eng: Engine, baseId: string, policy: CurrencyPolicy | undefined): boolean =>

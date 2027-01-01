@@ -1,0 +1,53 @@
+PATH OF EXILE 2 CRAFTING PLANNER
+
+Paste an item you want, and it finds the cheapest way to make it at this hour's prices.
+For Windows 10 or 11, 64-bit. Nothing to install.
+
+
+TO START
+
+1. Before you unpack the zip: right-click it, pick Properties, tick "Unblock" at the bottom if it's there, and press OK.
+   That stops Windows from warning about it, or refusing to open it.
+2. Right-click the zip, pick "Extract All...", and put it somewhere it can stay, like Documents.
+3. Open the folder "Crafting planner" in what that makes, and then "Start planner". The first time can take half a minute.
+
+It puts an icon on your desktop. Use that from then on.
+
+If Windows still says "Windows protected your PC": click "More info", then "Run anyway".
+
+
+TO USE IT
+
+Copy an item in game with Ctrl+C, or on poe.ninja. Press Ctrl+V in the planner, and type what a white base costs you.
+Hover over anything to see what it means.
+If Edge asks whether the planner may see what you copied, either answer is fine. Ctrl+V always works.
+
+"Quick" gives the plan soonest. Five or six affixes can take minutes and about 4 GB of memory.
+With 8 GB in your PC, use Quick for those and close the game while it works.
+
+The odds are community estimates and nobody's exact. Try an expensive step on a cheap item first.
+
+
+IF SOMETHING'S WRONG
+
+Press "Report a problem" at the bottom of the window. It writes one text file into this folder and shows it to you.
+Send that to whoever sent you the planner, and say what you expected.
+If the window doesn't open, use "Make a report" in this folder instead.
+
+What's in it: what you pasted and clicked, what the planner said, faults, the hour's prices, your last crafts,
+and which Windows, processor and memory you have. Your Windows name and folders are taken out.
+Nothing is sent by itself, ever. Open it in Notepad if you want to see.
+
+
+GOOD TO KNOW
+
+- It goes online for prices, patch posts and its own updates only: GGG's sites and GitHub.
+- It updates itself: each time you open it, it gets the newest version, if there is one. Your crafts and settings stay.
+  If one comes out while it's open, an amber mark at the bottom says so. Close it, and open it again after a minute.
+- If you had a copy before this one: delete its folder. "Saved" in this one offers to bring your crafts back.
+- "What sells" under Market trends is empty in a copy.
+- To move or delete this folder, close the planner and wait a minute.
+- To be rid of it: delete this folder, the icon, and the folder "PoE2 crafting planner" in %APPDATA%, which has a copy of your crafts.
+
+
+It's free software under the AGPL-3.0, with no warranty. See the licences folder. It isn't made or endorsed by Grinding Gear Games.

@@ -1,0 +1,8 @@
+{
+  "name": "poe2-crafter",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19" },
+  "scripts": { "check": "node check.mjs", "build-engine": "node build/build-engine.mjs" },
+  "devDependencies": { "esbuild": "0.28.1" }
+}

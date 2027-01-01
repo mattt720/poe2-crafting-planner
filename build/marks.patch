@@ -1,0 +1,94 @@
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index e1b96875..cf4c288b 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -34,6 +34,8 @@ export const ECHOES_OMEN = 'OmenofAbyssalEchoes';
+ export const RULES = {
+   /** The lowest level a bone on the Mark of the Abyssal Lord offers, in hundredths of the item's. Published nowhere: 40 is the maintainer's (`MARK_FLOOR_SHARE`), 0 the cautious one. */
+   markFloor: 100 * MARK_FLOOR_SHARE,
++  /** A Forgemark reveals a modifier on the side it was put on. Off: on either, as an Exalted Orb's lands. */
++  marksKeepSide: true,
+   /** How many times likelier catalysts make their tag, in place of `CATALYST_TIMES`: that one is an estimate. */
+   catalystTimes: undefined as number | undefined,
+   /** A Bloodvial works on a Magic item too. One video shows it (single source). */
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index 5d43e4bc..3b35874f 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -135,7 +135,7 @@ export interface ActionSpaceParams {
+ export function createActionSpace(params: ActionSpaceParams): {
+   actionsOf: (s: McState) => ActionDef[];
+   /** One weighted add at `floor`, both sides — the draw a Forgemark reveal repeats (markovForgemark.ts). */
+-  addOutcomes: (s: McState, floor: number, reveal?: Roll['reveal']) => Dist;
++  addOutcomes: (s: McState, floor: number, reveal?: Roll['reveal'], side?: 'prefix' | 'suffix') => Dist;
+   /** One random modifier gone, or one off one side, and which positions hold a crafted one: what a Contempt reads (markovContempt.ts). */
+   removeOutcomes: (s: McState, constrainTo?: 'prefix' | 'suffix') => Dist;
+   craftedPositions: number;
+@@ -948,5 +948,5 @@ export function createActionSpace(params: ActionSpaceParams): {
+     return acts;
+   };
+ 
+-  return { actionsOf, removeOutcomes, craftedPositions, addOutcomes: (s, floor, reveal) => addOutcomes(s, floor, undefined, s.rarity, undefined, false, reveal), rolls, landingsOf, removalsOf: removeOutcomes, boneOn: desecrateDraw };
++  return { actionsOf, removeOutcomes, craftedPositions, addOutcomes: (s, floor, reveal, side) => addOutcomes(s, floor, side, s.rarity, undefined, false, reveal), rolls, landingsOf, removalsOf: removeOutcomes, boneOn: desecrateDraw };
+ }
+diff --git a/packages/optimizer/src/markovForgemark.ts b/packages/optimizer/src/markovForgemark.ts
+index db6341b0..f1724bc2 100644
+--- a/packages/optimizer/src/markovForgemark.ts
++++ b/packages/optimizer/src/markovForgemark.ts
+@@ -3,6 +3,8 @@
+ // docs/engineering-notes.md ("Game mechanics: Forgemarks"); the engine's exact odds are
+ // `forgemarkProbability`. This file adds the move to the lattice without touching any craft it cannot reach.
+ //
++// A mark reveals on the side it was put on (`RULES.marksKeepSide`, 2026-12-29): the maintainer had it land on either.
++//
+ // HOW A FORGED ITEM IS MODELLED. A reveal fractures what it lands, and nothing removes a fractured mod, so
+ // the item afterwards is a different craft: some positions present for good (`fp`), some slots held by
+ // fractured junk (`fjp` / `fjs`). Each such shape — a `ForgeTag` — gets its own copy of the action space,
+@@ -41,7 +43,7 @@ import type { ForgemarkMaterial, PatchData } from '../../engine/src/types.ts';
+ import type { SideLimits } from '../../engine/src/item.ts';
+ import { FORGEMARK_FLOOR } from '../../engine/src/types.ts';
+ import type { CurrencyPolicy, Prices } from './cost.ts';
+-import { stepIsPriced } from './cost.ts';
++import { RULES, stepIsPriced } from './cost.ts';
+ import type { ActionDef, ActionSpaceParams, ExaltStrength, McAction } from './markovActions.ts';
+ import { actionCostOf, allowsAction, createActionSpace, pricedStepOf } from './markovActions.ts';
+ import { FRACTURE_MIN_MODS, lockable } from './markovFracture.ts';
+@@ -123,7 +125,7 @@ export function createForgemark(params: ForgemarkParams): {
+ } {
+   const { list, side, limits, twoMarks, grades, material, prices, policy, restart, orbBelow, noJunkOn, ...rest } = params;
+   const n = list.length;
+-  // The reveal's draw is an Exalt's add, both sides, at the grade's floor — named raw, so the result can
++  // The reveal's draw is an Exalt's add, on the mark's own side, at the grade's floor — named raw, so the result can
+   // be read back position by position. The canonicalising encoder may swap interchangeable positions,
+   // and a forged class spells every state raw (its fractured positions are no longer interchangeable).
+   // `restart` goes with it, though no move here uses it: without one, junk reads as what a held item's clean-up leaves
+@@ -149,6 +151,7 @@ export function createForgemark(params: ForgemarkParams): {
+    * forged keys, and the BRICK mass. `bone`: how many of those junk marks are the bone's own modifier. Null when the reveal cannot place every mark, or may lock junk where `noJunkOn` says not to.
+    */
+   const reveal = (s: McState, a: number, b: number, marks: number, floor: number, bone: { readonly prefix: number; readonly suffix: number } = NO_BONE): { dist: Dist; brick: number } | null => {
++    const prefixMarks = a + side.prefix.filter((i) => has(marks, i)).length;
+     const k = a + b + popcount(marks);
+     const pre: McState = { ...s, present: s.present & ~marks, blocked: s.blocked & ~marks, jp: s.jp - a, js: s.js - b };
+     let frontier: Dist = new Map([[encodeState(pre.present, pre.blocked, pre.jp, pre.js, pre.flagged, pre.rarity), 1]]);
+@@ -163,7 +166,7 @@ export function createForgemark(params: ForgemarkParams): {
+         let mass = 0;
+         for (const [toKey, q] of raw.addOutcomes(st, floor, {
+           prefix: { marked: a - bone.prefix, landed: st.jp - pre.jp }, suffix: { marked: b - bone.suffix, landed: st.js - pre.js },
+-        })) {
++        }, RULES.marksKeepSide ? (draw < prefixMarks ? 'prefix' : 'suffix') : undefined)) {
+           const to = decodeState(toKey);
+           if ((noJunkOn?.prefix && to.jp > st.jp) || (noJunkOn?.suffix && to.js > st.js)) return null;
+           kept.push([toKey, to, q]);
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index be212813..729c9037 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -243,7 +243,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     const left = (arr: readonly PlacedMod[]): PlacedMod[] => arr.filter((p) => !marked.some((m) => m.modId === p.modId));
+     let it: ItemState = { ...orbed, prefixes: left(orbed.prefixes), suffixes: left(orbed.suffixes) };
+     for (let k = 0; k < marked.length; k++) {
+-      const next = add(it, FORGEMARK_FLOOR[a.strength], undefined, 'rare', true);
++      const next = add(it, FORGEMARK_FLOOR[a.strength], !RULES.marksKeepSide ? undefined : item.prefixes.includes(marked[k]!) ? 'prefix' : 'suffix', 'rare', true);
+       if (!next) return 'nothing-rolls';
+       it = next;
+     }

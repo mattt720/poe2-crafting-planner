@@ -1,0 +1,462 @@
+diff --git a/packages/engine/src/resolveMods.ts b/packages/engine/src/resolveMods.ts
+index f99c4133..0427fe5c 100644
+--- a/packages/engine/src/resolveMods.ts
++++ b/packages/engine/src/resolveMods.ts
+@@ -189,6 +189,7 @@ function poolMods(base: ItemBase): readonly string[] {
+       if (!seen.has(id)) { seen.add(id); ids.push(id); }
+     }
+   }
++  for (const id of Object.values(base.pools.bloodforged ?? {}).flat()) if (!seen.has(id)) { seen.add(id); ids.push(id); }
+   return ids;
+ }
+ 
+diff --git a/packages/engine/src/types.ts b/packages/engine/src/types.ts
+index 3affa1a2..8e970f7f 100644
+--- a/packages/engine/src/types.ts
++++ b/packages/engine/src/types.ts
+@@ -11,7 +11,7 @@
+ // Add a field here and you must add it there, or the build will ship data the type promises.
+ 
+ export type AffixType = 'prefix' | 'suffix';
+-export type ModSource = 'normal' | 'desecrated' | 'essence' | 'perfect_essence';
++export type ModSource = 'normal' | 'desecrated' | 'essence' | 'perfect_essence' | 'bloodforged';
+ export type Rarity = 'normal' | 'magic' | 'rare';
+ 
+ /** One tier of a modifier. `ilvl` is the item-level gate; `ranges` are [min,max] stat ranges. */
+@@ -136,6 +136,8 @@ export interface ItemBase {
+      * ones into `normal`, so no planner ever reads this directly. Absent where no rune fits the base.
+      */
+     readonly rune?: Readonly<Record<string, Pool>>;
++    /** What each Bloodvial can turn a suffix into here, by vial ("eldra"): all suffixes, and nothing else rolls them. */
++    readonly bloodforged?: Readonly<Record<string, readonly string[]>>;
+   };
+   /** Absent means the game's own limits — see `ItemLimits` and `limitsOf` (item.ts). */
+   readonly limits?: ItemLimits;
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index 4fd8afcc..57111d16 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -35,6 +35,8 @@ export const RULES = {
+   markFloor: 100 * MARK_FLOOR_SHARE,
+   /** How many times likelier catalysts make their tag, in place of `CATALYST_TIMES`: that one is an estimate. */
+   catalystTimes: undefined as number | undefined,
++  /** A Bloodvial works on a Magic item too. One video shows it (single source). */
++  vialOnMagic: false,
+ };
+ /** That lowest level, on an item of this one. */
+ export const markFloorAt = (level: number): number => (RULES.markFloor / 100) * level;
+@@ -56,8 +58,10 @@ export const markFloorAt = (level: number): number => (RULES.markFloor / 100) *
+  * the essence currencies read `add`; everything else still ignores mod ids entirely.
+  */
+ export interface PricedStep {
+-  /** A step's currency, or the Fracturing Orb: only the true-cost solve plays it, so no `PlanStep` names it. */
+-  readonly currency: PlanStep['currency'] | 'fracture';
++  /** A step's currency, or a Fracturing Orb or Bloodvial: only the true-cost solve plays those, so no `PlanStep` names them. */
++  readonly currency: PlanStep['currency'] | 'fracture' | 'bloodvial';
++  /** Which Bloodvial: each is a listing of its own. */
++  readonly vial?: string;
+   /**
+    * Orb strength — transmute/augment/regal/exalt **and chaos**.
+    *
+@@ -225,6 +229,7 @@ export function currencyKey(step: PricedStep): string {
+   // material (Iron, Hide or Gold) — the bone pattern. Its currency name is no listing, so it never falls
+   // through to the orb keys below.
+   if (step.currency === 'forgemark') return !step.tier || step.tier === 'base' ? 'forgemark' : `forgemark_${step.tier}`;
++  if (step.currency === 'bloodvial') return `bloodvial:${step.vial}`;
+   // A throwaway is a Regal or an Exalt spent on landing anything, so it is priced — and excluded by
+   // "I don't have Exalted Orbs" — as that orb. Its currency name is no listing at all, and falling
+   // through with it would price the step at 0 and make it free.
+diff --git a/packages/optimizer/src/markovActionTypes.ts b/packages/optimizer/src/markovActionTypes.ts
+index 6cca4343..935fe888 100644
+--- a/packages/optimizer/src/markovActionTypes.ts
++++ b/packages/optimizer/src/markovActionTypes.ts
+@@ -89,6 +89,9 @@ export type McAction =
+   }
+   // A Fracturing Orb (markovFracture.ts): one modifier of a Rare with four or more, picked at random, is locked for good.
+   | { readonly currency: 'fracture' }
++  // A Bloodvial (markovBloodvial.ts): `mark` is the suffix it takes the place of, any unwanted one no bone placed, the desecrated
++  // one, or the one at a position.
++  | { readonly currency: 'bloodvial'; readonly vial: string; readonly mark: 'junk' | 'desecrated' | number }
+   // Scrap what you have and buy another base. NOT a currency — it carries its own cost because the
+   // price is a property of the craft (which base), not of the currency sheet. Offered only when the
+   // caller says starting over is actually possible; a specific Rare in your stash cannot be rebought.
+@@ -177,6 +180,8 @@ export function pricedStepOf(action: McAction): PricedStep {
+       return { currency: 'alchemy' };
+     case 'fracture':
+       return { currency: 'fracture' };
++    case 'bloodvial':
++      return { currency: 'bloodvial', vial: action.vial };
+     case 'chaos': {
+       // Both the omen and its stand-in are priced as the omen: Chaos Orb + Omen of Whittling.
+       const side = asOmen(action.side);
+diff --git a/packages/optimizer/src/markovBloodvial.ts b/packages/optimizer/src/markovBloodvial.ts
+new file mode 100644
+index 00000000..37ae29ee
+--- /dev/null
++++ b/packages/optimizer/src/markovBloodvial.ts
+@@ -0,0 +1,87 @@
++// The true-cost solve's BLOODVIAL move (Conquerors of Wraeclast): a Bloodvial puts a Bloodmark in place of one suffix of the
++// player's choice, and reforging turns it into one of that vial's own Bloodforged modifiers, fractured. The sibling of
++// markovForgemark.ts, with the same rulings: a Rare only, never an item with a fractured modifier, marked and revealed in one
++// move, only unwanted modifiers marked, and the marked one's family back in the draw.
++//
++// Simpler in the lattice than a Forgemark. A Bloodforged modifier arrives no other way and never leaves, which is what
++// `Mod.fractures` already means, so a hit needs no class of its own: it is its position present. A miss needs none either. It
++// locks the item with the wrong one and an item takes a single Bloodmark, so it is the BRICK, whose one move is to start over.
++//
++// No Hide or Fracturing Orb is in play in such a craft (`resolveProblem`): each refuses what the other leaves.
++//
++// APPROXIMATION: which unwanted modifiers the item holds isn't known, so one that shares a family with a Bloodforged modifier
++// nobody wants doesn't take it out of the draw. That can only make the wanted one look rarer than it is.
++
++import type { ItemBase, PatchData } from '../../engine/src/types.ts';
++import { excluded, modTierWeight, resolveMod } from '../../engine/src/pool.ts';
++import type { CurrencyPolicy, Prices } from './cost.ts';
++import { RULES, stepAvailable } from './cost.ts';
++import type { ActionDef, McAction } from './markovActionTypes.ts';
++import { actionCostOf, pricedStepOf } from './markovActionTypes.ts';
++import type { Dist, McState, McTarget, StateEncoder } from './markovState.ts';
++import { BRICK_KEY, FLAG_JUNK_SUFFIX, FLAG_NONE, addTo, bit, flaggedTarget, has, occupiedFamilies } from './markovState.ts';
++
++/** The lowest item level a Bloodforged modifier rolls at. */
++export const BLOODVIAL_MIN_LEVEL = 65;
++
++type BloodvialAction = Extract<McAction, { readonly currency: 'bloodvial' }>;
++
++/** The vials that can bring a modifier on this base. */
++export const vialsFor = (pools: ItemBase['pools'], modId: string): string[] =>
++  Object.entries(pools.bloodforged ?? {}).filter(([, ids]) => ids.includes(modId)).map(([vial]) => vial);
++
++export function createBloodvial({ data, prices, policy, level, pools, list, encode, named }: {
++  readonly data: PatchData;
++  readonly prices: Prices;
++  readonly policy: CurrencyPolicy | undefined;
++  readonly level: number;
++  readonly pools: ItemBase['pools'];
++  readonly list: readonly McTarget[];
++  readonly encode: StateEncoder;
++  /** Whether a state names its own positions. Where two are interchangeable it may not, so none is marked by name. */
++  readonly named: boolean;
++}): (s: McState) => ActionDef[] {
++  const at = list.findIndex((t) => t.mods[0]!.mod.source === 'bloodforged');
++  const wanted = new Set(list[at]?.mods.map((m) => m.mod.id));
++  const vials = [...new Set([...wanted].flatMap((id) => vialsFor(pools, id)))]
++    .filter((vial) => stepAvailable(prices, policy, pricedStepOf({ currency: 'bloodvial', vial, mark: 'junk' })));
++
++  /** The chance the reveal brings the wanted modifier to the item the marked one has left. */
++  const hitOf = (left: McState, vial: string): number => {
++    const taken = occupiedFamilies(left.present, left.blocked, list);
++    let [hit, all] = [0, 0];
++    for (const id of pools.bloodforged![vial]!) {
++      const mod = resolveMod(data, id);
++      if (excluded(mod, taken)) continue;
++      const w = modTierWeight(mod, 0, level);
++      all += w;
++      if (wanted.has(id)) hit += w;
++    }
++    return all > 0 ? hit / all : 0;
++  };
++
++  return (s) => {
++    if (vials.length === 0 || level < BLOODVIAL_MIN_LEVEL || (s.rarity !== 'rare' && !(RULES.vialOnMagic && s.rarity === 'magic'))) return [];
++    if (list.some((t, i) => t.fractured && has(s.present, i))) return [];
++    // Each unwanted suffix the player could mark, and the item without it.
++    const marks: [BloodvialAction['mark'], McState][] = [];
++    const flaggedJunk = s.flagged === FLAG_JUNK_SUFFIX;
++    if (s.js > (flaggedJunk ? 1 : 0)) marks.push(['junk', { ...s, js: s.js - 1 }]);
++    if (flaggedJunk) marks.push(['desecrated', { ...s, js: s.js - 1, flagged: FLAG_NONE }]);
++    if (named) {
++      list.forEach((t, i) => {
++        if (t.type !== 'suffix' || !(has(s.blocked, i) || (t.obstacle && has(s.present, i)))) return;
++        marks.push([i, { ...s, present: s.present & ~bit(i), blocked: s.blocked & ~bit(i), flagged: flaggedTarget(s.flagged) === i ? FLAG_NONE : s.flagged }]);
++      });
++    }
++    return marks.flatMap(([mark, left]) => vials.flatMap((vial): ActionDef[] => {
++      const hit = hitOf(left, vial);
++      if (hit === 0) return [];
++      const dist: Dist = new Map();
++      addTo(dist, encode(left.present | bit(at), left.blocked, left.jp, left.js, left.flagged, left.rarity), hit);
++      if (hit < 1) addTo(dist, BRICK_KEY, 1 - hit);
++      const action: BloodvialAction = { currency: 'bloodvial', vial, mark };
++      return [{ action, cost: actionCostOf(prices, action), dist }];
++    }));
++  };
++}
+diff --git a/packages/optimizer/src/markovLattice.ts b/packages/optimizer/src/markovLattice.ts
+index be474b35..daa55fed 100644
+--- a/packages/optimizer/src/markovLattice.ts
++++ b/packages/optimizer/src/markovLattice.ts
+@@ -9,6 +9,7 @@ import type { ForgeTag, McRarity, McState, StateKey } from './markovState.ts';
+ import { BRICK_KEY, FLAG_NONE, bit, decodeState, enumerateStates, forgedKey, markSideOf, popcount } from './markovState.ts';
+ import { createForgemark, loopSides } from './markovForgemark.ts';
+ import { fractureActions } from './markovFracture.ts';
++import { createBloodvial } from './markovBloodvial.ts';
+ import type { CompiledAction } from './markovCompile.ts';
+ import { createCompiler } from './markovCompile.ts';
+ import type { MarkovOptions } from './markovFromItem.ts';
+@@ -51,6 +52,10 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       : { restart: { cost: opts.restartCost, dist: new Map([[restartKey, 1]]) } }),
+   };
+   const { actionsOf, rolls, landingsOf } = createActionSpace({ ...spaceParams, encode });
++  // A miss is only ever started over from, so where the craft can't be, no vial is offered.
++  const vialActions = !p.bloodvials || opts.restartCost === undefined ? undefined
++    : createBloodvial({ data, prices, policy: opts.policy, level, pools, list, encode, named: !p.symmetric });
++
+   // Only enumerate the rarities the craft can actually occupy. A from-item craft is Rare throughout,
+   // so it keeps exactly the state space (and solve time) it had before rarity existed; a craft that
+   // starts lower has to carry the rungs it climbs through.
+@@ -151,11 +156,11 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+   let brickAt = -1;
+   const restartOnly: ActionDef[] | undefined = opts.restartCost === undefined ? undefined
+     : [{ action: { currency: 'restart', cost: opts.restartCost }, cost: opts.restartCost, dist: new Map([[restartKey, 1]]) }];
++  let brick = vialActions !== undefined;
+   if (forge) {
+     const perSlot = opts.fillOnFinish ? exaltPrice ?? 0 : 0;
+     const tags = new Map<string, ForgeTag>();
+     const idOf = (t: ForgeTag): string => `${t.fp}.${t.fjp}.${t.fjs}`;
+-    let brick = false;
+     for (let i = 0; i < unforgedCount; i++) {
+       // How many forged states there will be is what this finds out, so until then the bar is given a fixed share.
+       if (report && i % PROGRESS_STRIDE === 0) report({ phase: 'actions', done: FORGING_SHARE * i, total: unforgedCount });
+@@ -206,11 +211,11 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       }
+       classes.push({ first, end: allStates.length, actionsOf: finishes || !restartOnly ? cls.actionsOf : () => restartOnly });
+     }
+-    if (brick) {
+-      brickAt = allStates.length;
+-      idxOfState.set(BRICK_KEY, brickAt);
+-      allStates.push(BRICK_KEY);
+-    }
++  }
++  if (brick) {
++    brickAt = allStates.length;
++    idxOfState.set(BRICK_KEY, brickAt);
++    allStates.push(BRICK_KEY);
+   }
+ 
+   // The dominant cost of building: one full action set, with its outcome distribution, per state.
+@@ -250,7 +255,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+     forging[i] = undefined; // each holds a table of outcomes: not kept once compiled
+     return locking ?? [];
+   };
+-  const unforgedMoves = (s: McState, i: number): ActionDef[] => [...actionsOf(s), ...lockingAt(i)];
++  const unforgedMoves = (s: McState, i: number): ActionDef[] => [...actionsOf(s), ...lockingAt(i), ...(vialActions?.(s) ?? [])];
+   /** The moves the craft without locks has there, and after them those that lock. One it never met is worked out here. */
+   const takenOver = (i: number, { compiled: had }: McLattice): string | undefined => (had[i]!.length === 0 ? buildOne(i, unforgedMoves)
+     : compiler.adopt(i, allStates[i]!, had[i]!, lockingAt(i)));
+diff --git a/packages/optimizer/src/markovLevels.ts b/packages/optimizer/src/markovLevels.ts
+index 3b80c59b..2921efbe 100644
+--- a/packages/optimizer/src/markovLevels.ts
++++ b/packages/optimizer/src/markovLevels.ts
+@@ -364,6 +364,14 @@ export function createLevels(ctx: LevelsContext) {
+       for (const sd of ['prefix', 'suffix'] as const) if (marks(x, sd)) return offJunk(x, sd, x.boned ?? carvedBand, true);
+       return x.flagged >= 3 ? offPosition(x, x.flagged - 3) : undefined;
+     },
++    /** The suffix a Bloodvial marks: any unwanted one no bone placed, each as likely, the one a bone placed, or a position's. */
++    offMarked(x: Banded, mark: 'junk' | 'desecrated' | number): { readonly left: Banded; readonly p: number }[] {
++      if (typeof mark === 'number') return [{ left: offPosition(x, mark), p: 1 }];
++      const desecrated = mark === 'desecrated';
++      const groups = removable(x, 'suffix').filter((g) => g.left.js !== x.js && (g.left.flagged !== x.flagged) === desecrated);
++      const all = groups.reduce((a, g) => a + g.count, 0);
++      return groups.map((g) => ({ left: g.left, p: g.count / all }));
++    },
+     // ── Putting one on ──
+     onPresent: (x: Banded, i: number, k = 0): Banded => ({ ...x, present: x.present | (1 << i), at: tracked[i] ? plus(x.at, i, k) : x.at }),
+     onBlocked: (x: Banded, i: number, k: number): Banded => ({ ...x, blocked: x.blocked | (1 << i), at: plus(x.at, i, k) }),
+diff --git a/packages/optimizer/src/markovMethod.ts b/packages/optimizer/src/markovMethod.ts
+index 1de9121d..57e873bf 100644
+--- a/packages/optimizer/src/markovMethod.ts
++++ b/packages/optimizer/src/markovMethod.ts
+@@ -759,7 +759,7 @@ export function specOf(t: Pick<RouteTable, 'positions' | 'slotMasks'>, a: McActi
+   switch (a.currency) {
+     case 'restart': return { currency: 'restart' };
+     case 'chaos': return a.whittling || a.strength ? undefined : { currency: 'chaos', ...(a.side ? { side: a.side } : {}) };
+-    case 'forgemark': case 'fracture': case 'greater-exalt': return undefined; // no rule names these yet (v1)
++    case 'forgemark': case 'fracture': case 'greater-exalt': case 'bloodvial': return undefined; // no rule names these yet (v1)
+     case 'exalt': { // nor a catalysed Exalt
+       if (a.catalyst !== undefined) return undefined;
+       return { currency: 'exalt', strength: a.strength, ...(a.side ? { side: a.side } : {}) };
+diff --git a/packages/optimizer/src/markovProblem.ts b/packages/optimizer/src/markovProblem.ts
+index a7916034..6e50bf3c 100644
+--- a/packages/optimizer/src/markovProblem.ts
++++ b/packages/optimizer/src/markovProblem.ts
+@@ -16,6 +16,7 @@ import { essenceFillers } from './essenceFillers.ts';
+ import { noSourceLeft } from './noSource.ts';
+ import { FORGEMARK_GRADES } from './markovForgemark.ts';
+ import { FRACTURE_KEY } from './markovFracture.ts';
++import { BLOODVIAL_MIN_LEVEL, vialsFor } from './markovBloodvial.ts';
+ import type { TierTarget } from './optimize.ts';
+ import { NO_SPARE, slotIndexGroups } from './slots.ts';
+ import { foldRepeats, goalMasksOf } from './repeats.ts';
+@@ -154,14 +155,16 @@ export function resolveProblem(
+   // A mod that lands fractured (`Mod.fractures`) is `fractured` from the outset: a state holds it only once its
+   // essence has placed it, and from then on nothing removes it. No class of its own, unlike a reveal's.
+   const cands: ResolvedCandidate[] = [];
++  /** A Bloodvial is in play (markovBloodvial.ts): the craft wants a Bloodforged modifier the item doesn't hold yet. */
++  let bloodvials = false;
+   for (const t of targets) {
+     const mod = resolveMod(data, t.modId);
+-    // `ModSource` currently has exactly these four members, so TypeScript proves this branch dead
++    // `ModSource` currently has exactly these five members, so TypeScript proves this branch dead
+     // and the rule says so. It stays because the check is on DATA, not on the type: `mods.json` is
+-    // regenerated from poe2db by `tools/refresh/`, and a fifth source appearing there would arrive as
++    // regenerated from poe2db by `tools/refresh/`, and a sixth source appearing there would arrive as
+     // a string the loader happily carries. Better a named refusal than a mod silently resolving into
+     // a bitmask position it does not belong in.
+-    if (mod.source !== 'normal' && mod.source !== 'desecrated'
++    if (mod.source !== 'normal' && mod.source !== 'desecrated' && mod.source !== 'bloodforged'
+       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+       && mod.source !== 'perfect_essence' && mod.source !== 'essence') {
+       return fail(`${t.modId} is not a rollable, desecrated or essence mod (the MDP handles those)`);
+@@ -175,6 +178,16 @@ export function resolveProblem(
+       // unreachable. Rejecting on either used to report `feasible: false` for 342 of the 527
+       // desecrated mods, all of them craftable.
+     }
++    if (mod.source === 'bloodforged') {
++      const held = fracturedIds.has(mod.id);
++      const other = targets.find((o) => o.modId !== mod.id && resolveMod(data, o.modId).source === 'bloodforged');
++      if (other) return fail(`an item can only have one Bloodmark, and this target needs two: ${mod.id} and ${other.modId}`);
++      if (vialsFor(start.base.pools, mod.id).length === 0) return fail(`no Bloodvial brings ${mod.id} to ${start.base.id}`);
++      if (level < BLOODVIAL_MIN_LEVEL) return fail(`${mod.id} needs item level ${BLOODVIAL_MIN_LEVEL}, and this is ${level}`);
++      if (!held && fracturedIds.size > 0) return fail(`${mod.id} comes from a Bloodvial, and an item with a fractured modifier can't take one`);
++      if (targets.some((o) => o.modId !== mod.id && resolveMod(data, o.modId).fractures)) return fail(`${mod.id} lands fractured and so does another modifier wanted here, and nothing says an item can take both`);
++      bloodvials = !held;
++    }
+     // Both essence grades draw from `pools.essence`, and they are disjoint id sets inside it (317
+     // `essence` against 363 `perfect_essence`, zero overlap) — so one membership check serves both.
+     if (mod.source === 'perfect_essence' || mod.source === 'essence') {
+@@ -193,13 +206,13 @@ export function resolveProblem(
+   // is never removed. Absent, the lattice is exactly what it was.
+   // Neither it nor a Fracturing Orb where one costs as much as any item here can (markovLockFree.ts): a mark spends one at least.
+   const canPay = (key: string): boolean => opts.lockCeiling === undefined || prices.currency[key]! < opts.lockCeiling;
+-  const forgemarkGrades = opts.forgemarks === false || fracturedIds.size > 0
++  const forgemarkGrades = opts.forgemarks === false || fracturedIds.size > 0 || bloodvials
+     || forgemarkMaterialFor(start.base.category) === undefined ? []
+     : FORGEMARK_GRADES.filter((g) => start.level <= FORGEMARK_MAX_LEVEL[g.strength] && prices.currency[g.key] !== undefined && !opts.policy?.excluded.has(g.key) && canPay(g.key))
+       .map((g) => g.strength);
+   // …and a Fracturing Orb (markovFracture.ts): the sheet prices it, the player has it, nothing is fractured yet. On
+   // the gear that takes a Forgemark only: nothing read says the orb works on a Precursor Tablet.
+-  const fracturing = opts.fracturing !== false && fracturedIds.size === 0
++  const fracturing = opts.fracturing !== false && fracturedIds.size === 0 && !bloodvials
+     && forgemarkMaterialFor(start.base.category) !== undefined
+     && prices.currency[FRACTURE_KEY] !== undefined && !opts.policy?.excluded.has(FRACTURE_KEY) && canPay(FRACTURE_KEY);
+   // …and catalysed Exalts (markovCatalyst.ts), for the tags the sheet prices and a target carries.
+@@ -483,9 +496,13 @@ export function resolveProblem(
+   const isRival = (t: McTarget): boolean => t.obstacle === true && isEssenceMod(representative(t));
+   const rivalMask = list.reduce((m, t, i) => (isRival(t) ? m | bit(i) : m), 0);
+   const craftedMask = rivalMask === 0 ? 0 : list.reduce((m, t, i) => (isEssenceMod(representative(t)) ? m | bit(i) : m), 0);
+-  const onlyCanonical = twinMask === 0 && rivalMask === 0 ? canonical
++  // A Bloodforged modifier is only ever on an item a vial has been used on, and only a relative on its side can block it.
++  const bloodIdx = bloodvials ? list.findIndex((t) => representative(t).source === 'bloodforged') : -1;
++  const bloodOk = (present: number, blocked: number, rarity: McRarity): boolean => bloodIdx < 0
++    || ((!has(present, bloodIdx) || rarity === 'rare' || (RULES.vialOnMagic && rarity === 'magic')) && (!has(blocked, bloodIdx) || siblings.sameSide[bloodIdx]!.length > 0));
++  const onlyCanonical = twinMask === 0 && rivalMask === 0 && bloodIdx < 0 ? canonical
+     : (present: number, blocked: number, rarity: McRarity): boolean =>
+-      (blocked & twinMask) === 0 && popcount(present & twinMask) <= (rarity === 'rare' ? twinCap : 0) && popcount(present & magicMask) <= 1
++      bloodOk(present, blocked, rarity) && (blocked & twinMask) === 0 && popcount(present & twinMask) <= (rarity === 'rare' ? twinCap : 0) && popcount(present & magicMask) <= 1
+       && popcount(present & craftedMask) <= limits.crafted
+       && (canonical ? canonical(present, blocked) : true);
+ 
+@@ -625,7 +642,7 @@ export function resolveProblem(
+     remover, fillers, catalysts, mark: marked,
+     data, start, prices, level, baseLimits, limits, spare, pools, locked, list, n, slots, slotMasks, goalMasks, siblings,
+     idsOf, desecratedBit, conflicts, idxOf, side, exaltPrice, fillCostOf, classes, encode, onlyCanonical, s0,
+-    restartKey, isGoal, desecratable, lockCeiling: opts.lockCeiling,
++    restartKey, isGoal, desecratable, bloodvials, symmetric: encode !== encodeState, lockCeiling: opts.lockCeiling,
+     // Not where positions are interchangeable: a mark names a position, and the canonical spelling of a
+     // state may hold a different one than the real item (markovSymmetry.ts) — the replay could not follow.
+     forgemarkGrades: encode === encodeState ? forgemarkGrades : [],
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 45cb7ec0..cd6971b9 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -26,7 +26,7 @@ import type { McAction } from './markovActions.ts';
+ import { markFloorAt } from './cost.ts';
+ import { FRACTURE_MIN_MODS } from './markovFracture.ts';
+ import type { McState, McTarget, StateEncoder, StateKey } from './markovState.ts';
+-import { BRICK_KEY, bit, classifyStart, encodeState as encodeStateRaw, forgedKey, isBrick } from './markovState.ts';
++import { BRICK_KEY, bit, classifyStart, decodeState, encodeState as encodeStateRaw, forgedKey, isBrick } from './markovState.ts';
+ import { mulberry32 } from './simulate.ts';
+ 
+ /**
+@@ -197,7 +197,12 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+    * fractured, so a fractured mod is one of theirs: its state carries the tag, spelt raw as the forged classes are.
+    */
+   const forging = [...policy.values()].some((a) => a.currency === 'forgemark' || a.currency === 'fracture');
+-  const stateOf = (item: ItemState): McState => classifyStart(data, item, list, idxOf, blocks, forging, marks);
++  /** With a Bloodvial no Hide or Fracturing Orb is in play, so what else is fractured is the wrong Bloodforged modifier. */
++  const vials = [...policy.values()].some((a) => a.currency === 'bloodvial');
++  const stateOf = (item: ItemState): McState => {
++    const s = classifyStart(data, item, list, idxOf, blocks, forging || vials, marks);
++    return vials && s.forge ? decodeState(BRICK_KEY) : s;
++  };
+   const keyOf = (s: McState, item: ItemState): StateKey => bandedKey?.(s, item) ?? (s.forge === undefined
+     ? encode(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity)
+     : isBrick(s) ? BRICK_KEY : forgedKey(encodeStateRaw(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity), s.forge));
+@@ -241,6 +246,21 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     }
+     return it;
+   };
++  /** A Bloodvial (markovBloodvial.ts): the marked suffix goes and one of the vial's own modifiers comes, fractured. */
++  const bloodvial = (a: Extract<McAction, { readonly currency: 'bloodvial' }>, item: ItemState): ItemState | undefined | 'nothing-rolls' => {
++    if (item.rarity === 'normal' || [...item.prefixes, ...item.suffixes].some((p) => p.fractured)) return undefined;
++    const { mark } = a;
++    const fits = item.suffixes.filter((p) => (typeof mark === 'number' ? idxOf.get(p.modId) === mark || blocks.get(p.modId) === mark
++      : isJunk(p) && isFlagged(p) === (mark === 'desecrated')));
++    if (fits.length === 0) return undefined;
++    const [marked] = pickSome(fits, 1);
++    const left = { ...item, suffixes: item.suffixes.filter((p) => p !== marked) };
++    const could = (start.base.pools.bloodforged?.[a.vial] ?? []).map((id) => resolveMod(data, id))
++      .filter((mod) => familyAvailable(data, left, mod)).map((mod) => ({ mod, weight: modTierWeight(mod, 0, level) })).filter((m) => m.weight > 0);
++    if (could.length === 0) return 'nothing-rolls';
++    const { mod } = byWeight(could);
++    return place(left, 'suffix', { modId: mod.id, tierName: mod.tiers[0]!.name, fractured: true }, item.rarity);
++  };
+   /** A Fracturing Orb (`fractureActions`): one of four or more modifiers no bone placed, evenly, is locked. */
+   const fracture = (item: ItemState): ItemState | undefined => {
+     const all = [...item.prefixes, ...item.suffixes];
+@@ -395,6 +415,8 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         return forgemark(action, item);
+       case 'fracture':
+         return fracture(item);
++      case 'bloodvial':
++        return bloodvial(action, item);
+       case 'essence': {
+         // A regular Essence forces its mod at the level bought and turns the Magic item Rare (`essenceOutcomes`).
+         const mod = resolveMod(data, action.target);
+diff --git a/packages/optimizer/src/markovWhittled.ts b/packages/optimizer/src/markovWhittled.ts
+index 329d8150..1ae1d61c 100644
+--- a/packages/optimizer/src/markovWhittled.ts
++++ b/packages/optimizer/src/markovWhittled.ts
+@@ -471,6 +471,16 @@ export function whittledLattice(p: McProblem, l: BuiltLattice, solved: McSolved,
+         });
+         return out;
+       }
++      case 'bloodvial': {
++        // The mark takes one of the unwanted suffixes, any will do, and the reveal says nothing about the rest.
++        const lefts = named(levels.offMarked(x, act.mark));
++        forEachOutcome(a, plain, (t, q) => {
++          const landed = decodeState(allStates[t]!);
++          if (landed.forge) { to(out, t, q); return; }
++          for (const { left, p: r } of lefts) to(out, place(nodeOf({ ...left.x, present: landed.present })), q * r);
++        });
++        return out;
++      }
+       default:
+         return undefined;
+     }
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index 413cb3c5..6510ffe0 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -531,6 +531,10 @@ export function actionLabel(data: PatchData, action: McAction): string {
+     return marks.length > 0 ? `${name} · mark ${marks.join(' + ')}, ${action.fracture ? `use a ${FRACTURING_ORB}, ` : ''}reveal` : name;
+   }
+   if (action.currency === 'fracture') return FRACTURING_ORB;
++  if (action.currency === 'bloodvial') {
++    const suffix = action.mark === 'junk' ? 'any unwanted suffix' : action.mark === 'desecrated' ? 'the desecrated suffix' : 'the blocking suffix';
++    return `Bloodvial of ${action.vial.charAt(0).toUpperCase()}${action.vial.slice(1)} · mark ${suffix}, reveal`;
++  }
+   // Its omens named in full, as the step planners name them: "+ Whittling" alone would not say which orb it modifies.
+   if (action.currency === 'chaos') {
+     const erasure = action.side ? ` + Omen of ${action.side === 'prefix' ? 'Sinistral' : 'Dextral'} Erasure` : '';

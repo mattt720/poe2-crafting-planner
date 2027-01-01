@@ -1,0 +1,401 @@
+# Every crafting mechanic: the league it came with, the currencies it uses and whether the planner covers it. Blank line between records.
+#   status   league    came with this league, and whether it stays isn't known yet. Once the league is over it counts as unknown
+#            core      outlived the league it came with
+#            changed   stayed, but its text or modifiers moved, so its rules get rechecked first
+#            removed   gone. Its currencies are never used
+#            unknown   not in the patch notes and not seen trading. Never used either, until one of those changes
+#   words    what else the patch notes call it, besides its name and its currencies. Capitals count
+#   items    exact in-game names, or none
+#   bases    kinds of item it's about, by their in-game names. A removed one is refused
+#   covered  yes, part or no: whether the average cost uses it
+#   matters  where a gap could change an answer: any, armour, weapons, Quivers, Rings, Amulets, Belts, jewels, a wanted
+#            resistance, three on one side (of a jewel), levels ("+# to Level of all ... Skills"), or nothing. "level 65-100" limits it to
+#            those item levels. The "Not priced" line comes from this
+# The answer, patch.mjs and league.mjs all read this. League over? Run node league.mjs, then change the records here by hand.
+
+id: basic-orbs
+name: Basic orbs
+league: core
+status: core
+items: Orb of Transmutation, Greater Orb of Transmutation, Perfect Orb of Transmutation, Orb of Augmentation, Greater Orb of Augmentation, Perfect Orb of Augmentation, Regal Orb, Greater Regal Orb, Perfect Regal Orb, Exalted Orb, Greater Exalted Orb, Perfect Exalted Orb, Orb of Alchemy, Orb of Annulment
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: chaos-orbs
+name: Chaos Orbs
+league: core
+status: core
+items: Chaos Orb, Greater Chaos Orb, Perfect Chaos Orb
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: fracturing
+name: Fracturing Orb
+words: Fracturable, Fractured
+league: core
+status: core
+items: Fracturing Orb
+covered: yes
+gaps: none
+source: in-game item text and 1.0.0 patch notes (confirmed)
+last_checked: 1.0.1
+
+id: essences
+name: Essences
+words: Perfect Essence, Greater Essence, Lesser Essence, Corrupted Essence, Essence type
+league: core
+status: core
+items: Lesser Essence of the Body, Lesser Essence of the Mind, Lesser Essence of Enhancement, Lesser Essence of Abrasion, Lesser Essence of Flames, Lesser Essence of Ice, Lesser Essence of Electricity, Lesser Essence of Ruin, Lesser Essence of Battle, Lesser Essence of Sorcery, Lesser Essence of Haste, Lesser Essence of the Infinite, Essence of the Body, Essence of the Mind, Essence of Enhancement, Essence of Abrasion, Essence of Flames, Essence of Ice, Essence of Electricity, Essence of Ruin, Essence of Battle, Essence of Sorcery, Essence of Haste, Essence of the Infinite, Greater Essence of the Body, Greater Essence of the Mind, Greater Essence of Enhancement, Greater Essence of Abrasion, Greater Essence of Flames, Greater Essence of Ice, Greater Essence of Electricity, Greater Essence of Ruin, Greater Essence of Battle, Greater Essence of Sorcery, Greater Essence of Haste, Greater Essence of the Infinite, Perfect Essence of the Body, Perfect Essence of the Mind, Perfect Essence of Enhancement, Perfect Essence of Abrasion, Perfect Essence of Flames, Perfect Essence of Ice, Perfect Essence of Electricity, Perfect Essence of Ruin, Perfect Essence of Battle, Perfect Essence of Sorcery, Perfect Essence of Haste, Perfect Essence of the Infinite, Lesser Essence of Seeking, Essence of Seeking, Greater Essence of Seeking, Perfect Essence of Seeking, Essence of Hysteria, Essence of Delirium, Essence of Horror, Essence of Insanity, Essence of the Breach, Lesser Essence of Insulation, Essence of Insulation, Greater Essence of Insulation, Perfect Essence of Insulation, Lesser Essence of Thawing, Essence of Thawing, Greater Essence of Thawing, Perfect Essence of Thawing, Lesser Essence of Grounding, Essence of Grounding, Greater Essence of Grounding, Perfect Essence of Grounding, Lesser Essence of Alacrity, Essence of Alacrity, Greater Essence of Alacrity, Perfect Essence of Alacrity, Lesser Essence of Opulence, Essence of Opulence, Greater Essence of Opulence, Perfect Essence of Opulence, Lesser Essence of Command, Essence of Command, Greater Essence of Command, Perfect Essence of Command
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: alloys
+name: Alloys
+words: Alloy
+league: core
+status: core
+items: Runic Alloy, Adaptive Alloy, Protective Alloy, Expansive Alloy, Swift Alloy, Cyclonic Alloy, Prismatic Alloy, Mystic Alloy, Sovereign Alloy, Celestial Alloy, Transcendent Alloy, The Runebinder's Alloy, The Runefather's Alloy
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: crystallisation
+name: Crystallisation omens
+league: core
+status: core
+items: Omen of Sinistral Crystallisation, Omen of Dextral Crystallisation
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: side-omens
+name: Side omens
+league: core
+status: core
+items: Omen of Sinistral Exaltation, Omen of Dextral Exaltation, Omen of Sinistral Annulment, Omen of Dextral Annulment
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: whittling
+name: Omen of Whittling
+league: core
+status: core
+items: Omen of Whittling
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: erasure
+name: Omens of Erasure
+league: core
+status: core
+items: Omen of Sinistral Erasure, Omen of Dextral Erasure
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: greater-exaltation
+name: Omen of Greater Exaltation
+league: core
+status: core
+items: Omen of Greater Exaltation
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: desecration
+name: Desecration
+words: Desecrated, Desecrate, Abyssal Omen
+league: core
+status: core
+items: Gnawed Jawbone, Preserved Jawbone, Ancient Jawbone, Gnawed Rib, Preserved Rib, Ancient Rib, Gnawed Collarbone, Preserved Collarbone, Ancient Collarbone, Essence of the Abyss, Omen of the Blackblooded, Omen of the Liege, Omen of the Sovereign, Omen of Abyssal Echoes, Omen of Light, Omen of Sinistral Necromancy, Omen of Dextral Necromancy
+covered: part
+gaps: Gnawed bones
+matters: any, level 1-64
+source: in-game item and keyword text (confirmed); that Gnawed bones stop at item level 64 is poe2db (single-source). They cost a little less than Preserved ones, so the gap is small
+last_checked: 1.0.1
+
+id: altered-collarbone
+name: Altered Collarbone
+league: core
+status: core
+items: Altered Collarbone
+covered: no
+gaps: all of it. What the "otherworldly modifiers" in its text are has not been looked into
+matters: Rings, Amulets, Belts
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: forgemarks
+name: Forgemarks
+words: Forgemark, Hides, Reforge, Reforged, Reforging
+league: Conquerors of Wraeclast
+status: league
+items: Scarlet Hide, Incurable Hide, Undying Hide, Crimson Iron, Sanguine Iron, Sovereign Iron, Vermilion Gold, Auric Gold, Eternal Gold
+covered: part
+gaps: more than two marks in one reforge
+matters: armour, weapons, Quivers, Rings, Amulets, Belts
+source: in-game item and keyword text (confirmed). At most two are ever closed at once, and never on a modifier you want
+last_checked: 1.0.1
+
+id: bloodvials
+name: Bloodvials
+words: Bloodvial, Bloodmark, Bloodmarked, Blood Marked
+league: Conquerors of Wraeclast
+status: league
+items: Bloodvial of Komaki, Bloodvial of Eldra, Bloodvial of Rithva, Bloodvial of Sevira
+covered: part
+gaps: Bloodvials used only to lock junk, Bloodvials in the same reforge as a Hide
+matters: armour, weapons, Rings, Amulets, Belts, level 65-100
+source: in-game item and keyword text (confirmed); which modifiers each brings is from the game files, and their odds aren't published, so they count as equal (inference)
+last_checked: 1.0.1
+
+id: sanguar-essences
+name: Sanguar essences
+words: Sanguar Essence
+league: Conquerors of Wraeclast
+status: league
+items: Essence of the Sanguar, Bloodbound Essence
+covered: yes
+gaps: none
+matters: weapons
+source: 1.0.1 patch notes and in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: sanguar-materials
+name: Sanguar Thread, Oil and Resin
+words: Upgrading Forgemark
+league: Conquerors of Wraeclast
+status: league
+items: Sanguar Thread, Sanguar Oil, Sanguar Resin
+covered: no
+gaps: all of it
+matters: armour, weapons, Quivers, Rings, Amulets, Belts, level 1-35
+source: in-game keyword text: not above item level 35 (confirmed)
+last_checked: 1.0.1
+
+id: catalysts
+name: Catalysts
+words: Catalyst
+league: core
+status: core
+items: Flesh Catalyst, Neural Catalyst, Carapace Catalyst, Uul-Netol's Catalyst, Xoph's Catalyst, Tul's Catalyst, Esh's Catalyst, Chayula's Catalyst, Reaver Catalyst, Sibilant Catalyst, Skittering Catalyst, Adaptive Catalyst, Necrotic Catalyst, Refined Flesh Catalyst, Refined Neural Catalyst, Refined Carapace Catalyst, Refined Uul-Netol's Catalyst, Refined Xoph's Catalyst, Refined Tul's Catalyst, Refined Esh's Catalyst, Refined Chayula's Catalyst, Refined Reaver Catalyst, Refined Sibilant Catalyst, Refined Skittering Catalyst, Refined Adaptive Catalyst, Refined Necrotic Catalyst, Omen of Catalysing Exaltation
+covered: yes
+gaps: none
+source: in-game item text (confirmed); how much one helps is an estimate, counted on rings and carried over to jewels
+last_checked: 1.0.1
+
+id: crafting-runes
+name: Crafting runes
+league: core
+status: core
+items: Serle's Triumph, Astrid's Creativity, Uhtred's Sidereus, Kolr's Hunt, Vorana's Carnage, Thrud's Might, Medved's Tending, Katla's Gloom
+covered: yes
+gaps: none
+source: in-game rune text (confirmed); the modifiers' weights are one spreadsheet from before 1.0.0, whose header credits Krakenbul and about 110,000 Chaos Orbs across every base (single-source). Only used when the craft's file asks for one
+last_checked: 1.0.1
+
+id: aldur-runes
+name: the four Aldur runes
+league: core
+status: core
+items: Passion of Aldur, Breath of Aldur, Ire of Aldur, Betrayal of Aldur
+covered: part
+gaps: Aldur runes for anything but extra copies of "Damage as Extra" on a staff or wand
+matters: weapons
+source: in-game rune text (confirmed)
+last_checked: 1.0.1
+
+id: fluxes
+name: Fluxes
+league: core
+status: core
+items: Blazing Flux, Chilling Flux, Crackling Flux, Void Flux
+covered: part
+gaps: Fluxes beside a crafted, fractured, Maximum or desecrated single-element Resistance
+matters: a wanted resistance
+source: in-game item text and 1.0.0 patch notes (confirmed); which tier becomes which is in fluxes.json, from poe2db, and poe2wiki agrees (corroborated)
+last_checked: 1.0.1
+
+id: recombinators
+name: recombinators
+words: Recombinator, Recombination
+league: core
+status: removed
+items: none
+covered: no
+gaps: all of it
+matters: any
+source: 0.5.0 patch notes: "The Recombinator has been disabled" (confirmed). No post since 1.0.0 brings it back
+last_checked: 1.0.1
+
+id: corruption
+name: corruption
+words: Corruption Outcome
+league: core
+status: core
+items: Vaal Orb, Omen of Putrefaction, Architect's Orb, Vaal Cultivation Orb, Vaal Siphoner, Yaomac's Orb of Sacrifice, Kopec's Orb of Sacrifice, Kamasa's Orb of Sacrifice, Yugul's Orb of Sacrifice, Vaal Armourer's Infuser, Vaal Blacksmith's Infuser, Vaal Arcanist's Infuser, Vaal Catalysing Infuser
+covered: part
+gaps: corruption (node vaal.mjs works out a Vaal Orb on the finished item by itself)
+matters: any
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: sanctifying
+name: Sanctifying
+words: Sanctify, Sanctified, Sanctification
+league: core
+status: core
+items: Omen of Sanctification
+covered: part
+gaps: sanctifying the finished item, which can push its levels past what rolls (node sanctify.mjs prices that by itself)
+matters: levels
+source: in-game item and keyword text, and 1.0.0 patch notes (confirmed)
+last_checked: 1.0.1
+
+id: gone-bases
+name: Bases that are gone
+words: Stout Crossbow
+league: core
+status: removed
+items: none
+bases: Stout Crossbow
+covered: no
+gaps: none
+matters: nothing
+source: 1.0.0 patch notes: it "can no longer be obtained" (confirmed)
+last_checked: 1.0.1
+
+id: rerolled-numbers
+name: Rerolled numbers
+league: core
+status: core
+items: Divine Orb, Omen of the Blessed
+covered: no
+gaps: all of it, but they change a modifier's numbers and never which modifiers are on the item
+matters: nothing
+source: in-game item and keyword text (confirmed)
+last_checked: 1.0.1
+
+id: hinekoras-lock
+name: Hinekora's Lock
+league: core
+status: core
+items: Hinekora's Lock
+covered: no
+gaps: all of it, but one cost 10,654c on 28 December 2026, more than any craft here
+matters: nothing
+source: in-game item text (confirmed); price from GGG's exchange feed
+last_checked: 1.0.1
+
+id: emotions
+name: Delirium emotions
+words: Emotion
+league: core
+status: core
+items: Diluted Liquid Ire, Diluted Liquid Guilt, Diluted Liquid Greed, Liquid Paranoia, Liquid Envy, Liquid Disgust, Liquid Despair, Concentrated Liquid Fear, Concentrated Liquid Suffering, Concentrated Liquid Isolation, Ancient Diluted Liquid Ire, Ancient Diluted Liquid Guilt, Ancient Diluted Liquid Greed, Ancient Liquid Paranoia, Ancient Liquid Envy, Ancient Liquid Disgust, Ancient Liquid Despair, Ancient Concentrated Liquid Fear, Ancient Concentrated Liquid Suffering, Ancient Concentrated Liquid Isolation, Potent Liquid Melancholy, Potent Liquid Ferocity, Potent Liquid Contempt, Ancient Potent Liquid Melancholy, Ancient Potent Liquid Ferocity, Ancient Potent Liquid Contempt
+covered: yes
+gaps: none
+matters: jewels
+source: in-game item text (confirmed); which modifier each gives is from Path of Building and poe2db, which agree (build/emotions.json). The Ancient ones are for Time-Lost jewels, which are refused
+last_checked: 1.0.1
+
+id: jewel-desecration
+name: Preserved Cranium
+league: core
+status: core
+items: Preserved Cranium
+covered: yes
+gaps: none
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: jewel-marks
+name: Raw Bloodstone
+league: Conquerors of Wraeclast
+status: league
+items: Raw Bloodstone, Bloodstone of Sevira
+covered: part
+gaps: more than two Raw Bloodstones in one reforge, Bloodstone of Sevira
+matters: jewels
+source: in-game item text (confirmed)
+last_checked: 1.0.1
+
+id: traps
+name: traps
+league: core
+status: core
+items: none
+covered: no
+gaps: the engine has no data for them, so a craft file can't name one
+matters: nothing
+source: engine/base_items.json has none (31 December 2026)
+last_checked: 1.0.1
+
+id: charms-and-flasks
+name: charms and flasks
+league: core
+status: core
+items: none
+covered: no
+gaps: the engine has no data for either, so a craft file can't name one
+matters: nothing
+source: engine/base_items.json has neither (28 December 2026)
+last_checked: 1.0.1
+
+id: chaotic-omens
+name: Chaotic omens
+league: core
+status: removed
+items: Omen of Chaotic Rarity, Omen of Chaotic Quantity, Omen of Chaotic Monsters, Omen of Chaotic Effectiveness
+covered: no
+gaps: all of it, but they only worked on waystones
+matters: nothing
+source: 1.0.0 patch notes: "no longer obtainable" (confirmed)
+last_checked: 1.0.1
+
+id: removed-omens
+name: Removed omens
+league: core
+status: removed
+items: Omen of Homogenising Exaltation, Omen of Homogenising Coronation, Omen of Sinistral Coronation, Omen of Dextral Coronation, Omen of Sinistral Alchemy, Omen of Dextral Alchemy, Omen of Greater Annulment, Omen of Corruption, Omen of Recombination
+covered: no
+gaps: all of it
+matters: any
+source: patch notes (confirmed). 0.3.0 removed Greater Annulment, Alchemy and Coronation, 0.4.0 stopped Homogenising ones dropping, 0.5.0 removed Corruption and Recombination. Still in the game files
+last_checked: 1.0.1
+
+id: other-currency
+name: Other currency
+league: core
+status: core
+items: Scroll of Wisdom, Armourer's Scrap, Blacksmith's Whetstone, Arcanist's Etcher, Glassblower's Bauble, Gemcutter's Prism, Artificer's Orb, Artificer's Shard, Lesser Jeweller's Orb, Greater Jeweller's Orb, Perfect Jeweller's Orb, Orb of Chance, Chance Shard, Omen of Chance, Omen of the Ancients, Mirror of Kalandra, Orb of Extraction, Regal Shard, Transmutation Shard, Perfect Flux, Core Destabiliser, Crystallised Corruption, Ancient Infuser, Preserved Vertebrae, Amanamu's Gaze, Fox Idol, Omen of Amelioration, Omen of Answered Prayers, Omen of Bartering, Omen of Gambling, Omen of Refreshment, Omen of Reinforcements, Omen of Resurgence, Omen of Secret Compartments, Omen of the Hunt, Breach Splinter, Breachlord Sac, Simulacrum Splinter, Raven's Reflection, Head of the King, Kulemak's Invitation, Cryptic Key, The Triskelion Reforged, Shattered Triskelion, Verisium, Exceptional Verisium, Liquid Verisium, Starlit Ore, Venerable Starlit Ore, Revered Starlit Ore, Veridical Starlit Ore, Warding Starlit Ore, Medved's Crest of the Circle, Vorana's Crest of the Scythe, Uhtred's Crest of the Chalice, Olroth's Crest of the Sun, Thaumaturgic Flux (Level 1), Thaumaturgic Flux (Level 2), Thaumaturgic Flux (Level 3), Thaumaturgic Flux (Level 4), Thaumaturgic Flux (Level 5), Thaumaturgic Flux (Level 6), Thaumaturgic Flux (Level 7), Thaumaturgic Flux (Level 8), Thaumaturgic Flux (Level 9), Thaumaturgic Flux (Level 10), Thaumaturgic Flux (Level 11), Thaumaturgic Flux (Level 12), Thaumaturgic Flux (Level 13), Thaumaturgic Flux (Level 14), Thaumaturgic Flux (Level 15), Thaumaturgic Flux (Level 16), Thaumaturgic Flux (Level 17), Thaumaturgic Flux (Level 18), Thaumaturgic Flux (Level 19), Thaumaturgic Flux (Level 20)
+covered: no
+gaps: all of it, but none of these changes which modifiers are on gear. They're listed so that league.mjs doesn't call them new
+matters: nothing
+source: in-game item text where there is any (confirmed); the rest is inference from the name
+last_checked: 1.0.1
+
+id: other-conquerors
+name: Other Conquerors currency
+league: Conquerors of Wraeclast
+status: league
+items: Mark of Silas, Sevira's First Signet, Sevira's Second Signet, Sevira's Third Signet
+covered: no
+gaps: all of it, but none of these changes which modifiers are on gear
+matters: nothing
+source: in-game item text for Mark of Silas, and the game files class the Signets as quest items (confirmed)
+last_checked: 1.0.1

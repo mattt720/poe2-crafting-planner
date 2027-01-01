@@ -1,0 +1,781 @@
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index 57111d16..5e3ad69c 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -21,6 +21,7 @@ import type { AffixType, CurrencyTier, ItemBase, Mod } from '../../engine/src/ty
+ import type { AnnulOmen, ChaosOmen, DesecrationBossOmen, EssenceOmen } from '../../engine/src/probability.ts';
+ import { MARK_FLOOR_SHARE } from '../../engine/src/bone.ts';
+ import { desecrationBoneFor, forgemarkMaterialFor } from '../../engine/src/probability.ts';
++import type { FluxTable } from './markovFlux.ts';
+ 
+ /**
+  * The Omen of Abyssal Echoes — the one omen spent only when it is USED: it rerolls a Desecration's three
+@@ -37,6 +38,8 @@ export const RULES = {
+   catalystTimes: undefined as number | undefined,
+   /** A Bloodvial works on a Magic item too. One video shows it (single source). */
+   vialOnMagic: false,
++  /** What each Flux does (markovFlux.ts). Absent, none is ever used. */
++  fluxes: undefined as FluxTable | undefined,
+ };
+ /** That lowest level, on an item of this one. */
+ export const markFloorAt = (level: number): number => (RULES.markFloor / 100) * level;
+@@ -58,10 +61,12 @@ export const markFloorAt = (level: number): number => (RULES.markFloor / 100) *
+  * the essence currencies read `add`; everything else still ignores mod ids entirely.
+  */
+ export interface PricedStep {
+-  /** A step's currency, or a Fracturing Orb or Bloodvial: only the true-cost solve plays those, so no `PlanStep` names them. */
+-  readonly currency: PlanStep['currency'] | 'fracture' | 'bloodvial';
++  /** A step's currency, or a Fracturing Orb, Bloodvial or Flux: only the true-cost solve plays those, so no `PlanStep` names them. */
++  readonly currency: PlanStep['currency'] | 'fracture' | 'bloodvial' | 'flux';
+   /** Which Bloodvial: each is a listing of its own. */
+   readonly vial?: string;
++  /** Which Flux, the same way. */
++  readonly flux?: string;
+   /**
+    * Orb strength — transmute/augment/regal/exalt **and chaos**.
+    *
+@@ -230,6 +235,7 @@ export function currencyKey(step: PricedStep): string {
+   // through to the orb keys below.
+   if (step.currency === 'forgemark') return !step.tier || step.tier === 'base' ? 'forgemark' : `forgemark_${step.tier}`;
+   if (step.currency === 'bloodvial') return `bloodvial:${step.vial}`;
++  if (step.currency === 'flux') return `flux:${step.flux}`;
+   // A throwaway is a Regal or an Exalt spent on landing anything, so it is priced — and excluded by
+   // "I don't have Exalted Orbs" — as that orb. Its currency name is no listing at all, and falling
+   // through with it would price the step at 0 and make it free.
+diff --git a/packages/optimizer/src/essenceTwins.ts b/packages/optimizer/src/essenceTwins.ts
+index ebd77152..b6690ace 100644
+--- a/packages/optimizer/src/essenceTwins.ts
++++ b/packages/optimizer/src/essenceTwins.ts
+@@ -159,6 +159,16 @@ function rollWeight(cands: readonly ResolvedCandidate[], members: readonly numbe
+   return w;
+ }
+ 
++/** How many positions the named targets and their siblings take, before any twin. */
++export function positionsWithoutTwins(
++  data: PatchData, pools: ItemBase['pools'], targets: readonly TierTarget[], cands: readonly ResolvedCandidate[], desecratable: boolean,
++): number {
++  const named = targets.map((_, i) => i).filter((i) => targets[i]!.essenceTwin !== true);
++  return resolveSiblings(
++    data, pools, mergeSlots(named.map((i) => cands[i]!), slotIndexGroups(named.map((i) => targets[i]!))).targets, desecratable, [], [], false, false,
++  ).list.length;
++}
++
+ /**
+  * Keep the twins that fit the model — rarest roll first — and drop the rest.
+  *
+@@ -170,16 +180,14 @@ function rollWeight(cands: readonly ResolvedCandidate[], members: readonly numbe
+ export function fitTwins(
+   data: PatchData, pools: ItemBase['pools'], level: number,
+   targets: readonly TierTarget[], cands: readonly ResolvedCandidate[], desecratable: boolean,
++  /** Positions already spoken for (markovFlux.ts). */
++  taken = 0,
+ ): { targets: TierTarget[]; cands: ResolvedCandidate[] } {
+   const isTwin = targets.map((t) => t.essenceTwin === true);
+   if (!isTwin.some(Boolean)) return { targets: [...targets], cands: [...cands] };
+-  const named = targets.map((_, i) => i).filter((i) => !isTwin[i]);
+-  const namedTargets = named.map((i) => targets[i]!);
+-  const namedCands = named.map((i) => cands[i]!);
+-  const positions = resolveSiblings(
+-    data, pools, mergeSlots(namedCands, slotIndexGroups(namedTargets)).targets, desecratable, [], [], false, false,
+-  ).list.length;
+-  const room = Math.max(0, Math.min(MAX_POSITIONS - positions, MAX_POSITIONS - namedCands.length));
++  const named = isTwin.filter((twin) => !twin).length;
++  const positions = positionsWithoutTwins(data, pools, targets, cands, desecratable) + taken;
++  const room = Math.max(0, Math.min(MAX_POSITIONS - positions, MAX_POSITIONS - named));
+   const groups = slotIndexGroups(targets);
+   const groupOf = new Map<number, readonly number[]>();
+   for (const g of groups) for (const i of g) groupOf.set(i, g);
+diff --git a/packages/optimizer/src/markovActionTypes.ts b/packages/optimizer/src/markovActionTypes.ts
+index 935fe888..f5bd13b8 100644
+--- a/packages/optimizer/src/markovActionTypes.ts
++++ b/packages/optimizer/src/markovActionTypes.ts
+@@ -92,6 +92,8 @@ export type McAction =
+   // A Bloodvial (markovBloodvial.ts): `mark` is the suffix it takes the place of, any unwanted one no bone placed, the desecrated
+   // one, or the one at a position.
+   | { readonly currency: 'bloodvial'; readonly vial: string; readonly mark: 'junk' | 'desecrated' | number }
++  // A Flux (markovFlux.ts): one of the resistances it takes, picked at random, becomes its own.
++  | { readonly currency: 'flux'; readonly flux: string }
+   // Scrap what you have and buy another base. NOT a currency — it carries its own cost because the
+   // price is a property of the craft (which base), not of the currency sheet. Offered only when the
+   // caller says starting over is actually possible; a specific Rare in your stash cannot be rebought.
+@@ -182,6 +184,8 @@ export function pricedStepOf(action: McAction): PricedStep {
+       return { currency: 'fracture' };
+     case 'bloodvial':
+       return { currency: 'bloodvial', vial: action.vial };
++    case 'flux':
++      return { currency: 'flux', flux: action.flux };
+     case 'chaos': {
+       // Both the omen and its stand-in are priced as the omen: Chaos Orb + Omen of Whittling.
+       const side = asOmen(action.side);
+diff --git a/packages/optimizer/src/markovFlux.ts b/packages/optimizer/src/markovFlux.ts
+new file mode 100644
+index 00000000..588a636f
+--- /dev/null
++++ b/packages/optimizer/src/markovFlux.ts
+@@ -0,0 +1,157 @@
++// The true-cost solve's FLUX move: a Flux turns one random resistance of the kinds it takes into its own kind, at a matching
++// tier. So on a craft that wants Fire Resistance, Cold or Lightning at a good enough tier does as well, for the price of a
++// Blazing Flux.
++//
++// The lattice counts unwanted modifiers without knowing which they are, so each resistance a Flux could start from gets a
++// position of its own: a STAND-IN (`McTarget.standIn`). It is an obstacle in every other way: in no slot, and junk on the
++// finished item. Its position is present at a tier good enough to turn into what's wanted, and blocked below that.
++//
++// NEVER A GAMBLE WITH THE ITEM. The move is only offered where whatever it picks gives the wanted modifier at its tier or better,
++// and where nothing on the item is a modifier this can't follow: a crafted, desecrated or fractured resistance, or an unwanted
++// desecrated suffix, which could be a hybrid like "Fire and Chaos". Where it could pick a resistance that is itself
++// wanted, that one has to be sure to come back the same way (`comesBack`), or be the only one it can pick.
++
++import { isEssenceMod } from '../../engine/src/probability.ts';
++import { familiesOf, modTierWeight, resolveMod } from '../../engine/src/pool.ts';
++import type { ItemBase, ItemState, Mod, PatchData } from '../../engine/src/types.ts';
++import type { CurrencyPolicy, Prices } from './cost.ts';
++import { RULES, stepAvailable } from './cost.ts';
++import type { ActionDef, McAction } from './markovActionTypes.ts';
++import { actionCostOf, pricedStepOf } from './markovActionTypes.ts';
++import type { Dist, McState, McTarget, StateEncoder } from './markovState.ts';
++import { FLAG_JUNK_SUFFIX, addTo, bit, encodeState, flaggedTarget, forgedKey, has, popcount, representative } from './markovState.ts';
++import type { ResolvedCandidate } from './markovSymmetry.ts';
++
++/** What each Flux does, set by the caller (`RULES.fluxes`). Modifiers are named by family. */
++export interface FluxTable {
++  readonly fluxes: readonly {
++    readonly name: string;
++    readonly makes: string;
++    /** By the family it takes: for each of that modifier's tiers, worst first, the tier it becomes, counted the same way. */
++    readonly from: Readonly<Record<string, readonly number[]>>;
++  }[];
++  /** Families a Flux may pick too, with results this can't follow. */
++  readonly alsoPicks: readonly string[];
++}
++
++/**
++ * What a craft that wants a resistance makes of Fluxes: the stand-ins it uses, each at its lowest tier (1 is the best), or why it
++ * uses no Flux. `unsafe`: one could pick a modifier this can't follow. `no-room`: the craft wants too much for the model to hold them too.
++ */
++export type FluxUse = { readonly standIns: readonly { readonly modId: string; readonly tierDisplay: number }[] } | 'unsafe' | 'no-room';
++
++/**
++ * Whether a modifier that's in no position is one a Flux might pick and this can't follow: as plain junk no state would show it.
++ * A desecrated one shows, and is ruled out there.
++ */
++export const isOddPick = (mod: Mod): boolean => mod.source !== 'desecrated'
++  && familiesOf(mod).some((f) => RULES.fluxes?.alsoPicks.includes(f) || (isEssenceMod(mod) && RULES.fluxes?.fluxes.some((x) => f in x.from)));
++
++const isPlain = (t: McTarget): boolean => t.mods.length === 1 && t.twin !== true && representative(t).source === 'normal';
++const familyOf = (t: McTarget): string => familiesOf(representative(t))[0]!;
++const available = (prices: Prices, policy: CurrencyPolicy | undefined, flux: string): boolean =>
++  stepAvailable(prices, policy, pricedStepOf({ currency: 'flux', flux }));
++
++/** The resistances a craft that wants `cands` could start a Flux from, each with the worst tier that is good enough. Undefined where no Flux makes any of `cands`. */
++export function standInsFor({ data, prices, policy, pools, start, cands }: {
++  readonly data: PatchData;
++  readonly prices: Prices;
++  readonly policy: CurrencyPolicy | undefined;
++  readonly pools: ItemBase['pools'];
++  readonly start: ItemState;
++  readonly cands: readonly ResolvedCandidate[];
++}): McTarget[] | 'unsafe' | undefined {
++  const table = RULES.fluxes;
++  if (!table) return undefined;
++  const wanted = new Map(cands.filter((c) => c.mod.source === 'normal' && !c.twin).map((c) => [familiesOf(c.mod)[0]!, c]));
++  const used = table.fluxes.filter((f) => wanted.has(f.makes) && available(prices, policy, f.name));
++  if (used.length === 0) return undefined;
++  const held = [...start.prefixes, ...start.suffixes].map((p) => ({ p, mod: resolveMod(data, p.modId) }));
++  const rolls = pools.normal.suffixes.map((id) => resolveMod(data, id));
++  const oddOne = (families: readonly string[]): boolean => families.some((f) => table.alsoPicks.includes(f));
++  const takes = new Set(used.flatMap((f) => Object.keys(f.from)));
++  const named = new Set(cands.map((c) => c.mod.id));
++  // One of the modifiers that can't be followed could be among the unwanted ones, where no state would show it…
++  if (rolls.some((m) => oddOne(familiesOf(m))) || held.some(({ mod }) => !named.has(mod.id) && isOddPick(mod))) return 'unsafe';
++  // …or is fractured for good, as part of the base (`resolveProblem`).
++  if (held.some(({ p, mod }) => p.fractured === true && familiesOf(mod).some((f) => takes.has(f) || oddOne([f])))) return 'unsafe';
++  const all = [...takes].flatMap((family): McTarget[] => {
++    const mod = rolls.find((m) => familiesOf(m)[0] === family);
++    if (!mod || wanted.has(family)) return [];
++    const least = Math.max(...used.flatMap((f) => (f.from[family] ? [f.from[family].findIndex((made) => made >= wanted.get(f.makes)!.minIndex)] : [])));
++    return least < 0 ? [] : [{ mods: [{ mod, minIndex: least }], type: mod.type, fractured: false, obstacle: true, standIn: true }];
++  });
++  // One the item level is too low for still counts when another isn't: a Flux could pick it at a tier too low.
++  return all.some(({ mods: [m] }) => modTierWeight(m!.mod, 0, start.level, m!.minIndex) > 0) ? all : [];
++}
++
++interface Flux {
++  readonly action: McAction;
++  readonly cost: number;
++  readonly to: number;
++  /** What it can pick, and which of those are sure to come out good enough. */
++  readonly pick: number;
++  readonly good: number;
++  /** What rules it out by holding its own kind already. */
++  readonly clash: number;
++}
++
++/** The Flux moves from a state, for a craft whose stand-ins are all in `list`. */
++export function createFluxes({ prices, policy, list, classes, encode }: {
++  readonly prices: Prices;
++  readonly policy: CurrencyPolicy | undefined;
++  readonly list: readonly McTarget[];
++  readonly classes: readonly (readonly number[])[];
++  readonly encode: StateEncoder;
++}): ((s: McState) => ActionDef[]) | undefined {
++  const table = RULES.fluxes;
++  if (!table) return undefined;
++  const maskOf = (test: (t: McTarget, i: number) => boolean): number => list.reduce((m, t, i) => (test(t, i) ? m | bit(i) : m), 0);
++  const inFamily = (t: McTarget, families: readonly string[]): boolean => t.mods.some((m) => familiesOf(m.mod).some((f) => families.includes(f)));
++  // Interchangeable positions are spelt one way whichever is on the item (markovSymmetry.ts), and a Flux has to know which.
++  const shared = maskOf((_, i) => classes.some((c) => c.includes(i)));
++  const fluxes = table.fluxes.flatMap((f): Flux[] => {
++    const to = list.findIndex((t) => !t.obstacle && isPlain(t) && familyOf(t) === f.makes);
++    const pick = maskOf((t) => inFamily(t, [...Object.keys(f.from), ...table.alsoPicks]));
++    const followed = Object.keys(f.from).every((family) => list.some((t) => isPlain(t) && familyOf(t) === family));
++    if (to < 0 || !followed || !available(prices, policy, f.name) || ((pick | bit(to)) & shared) !== 0) return [];
++    const good = maskOf((t) => isPlain(t) && (f.from[familyOf(t)]?.[t.mods[0]!.minIndex] ?? -1) >= list[to]!.mods[0]!.minIndex);
++    const action: McAction = { currency: 'flux', flux: f.name };
++    return [{ action, cost: actionCostOf(prices, action), to, pick, good, clash: maskOf((t) => inFamily(t, [f.makes])) }];
++  });
++  if (fluxes.length === 0) return undefined;
++
++  const standIns = maskOf((t) => t.standIn === true);
++  const locked = maskOf((t) => t.fractured);
++  const works = (f: Flux, present: number): boolean => (present & f.clash) === 0 && (present & f.pick) !== 0 && (present & f.pick & ~f.good) === 0;
++  const after = (f: Flux, present: number, i: number): number => (present & ~bit(i)) | bit(f.to);
++  /** Whatever it picks, a wanted one it took is sure to come back: the Flux for that one works next, and so on round. */
++  const comesBack = (f: Flux, present: number, seen: readonly string[] = []): boolean => {
++    const picks = present & f.pick;
++    if (popcount(picks) === 1) return true;
++    if ((picks & standIns) === 0) return false; // it can only take something wanted, with nothing left over to make it from
++    const key = `${f.to}:${present}`;
++    return seen.includes(key) || list.every((_, i) => {
++      if (!has(picks & ~standIns, i)) return true;
++      const next = after(f, present, i);
++      const back = fluxes.find((g) => g.to === i);
++      return back !== undefined && works(back, next) && comesBack(back, next, [...seen, key]);
++    });
++  };
++
++  return (s) => {
++    // Rare only: a Flux's text says Magic too, but the game refuses those. And what a Hide or Fracturing Orb locked and nobody wanted could be a resistance too: the state doesn't say.
++    if (s.rarity !== 'rare' || s.flagged === FLAG_JUNK_SUFFIX || (s.forge !== undefined && (s.forge.fp < 0 || s.forge.fjs > 0))) return [];
++    const unsure = locked | (s.forge?.fp ?? 0) | (flaggedTarget(s.flagged) >= 0 ? bit(flaggedTarget(s.flagged)) : 0);
++    return fluxes.flatMap((f): ActionDef[] => {
++      if ((s.blocked & (f.pick | f.clash)) !== 0 || (s.present & f.pick & unsure) !== 0 || !works(f, s.present) || !comesBack(f, s.present)) return [];
++      const picks = list.flatMap((_, i) => (has(s.present & f.pick, i) ? [i] : []));
++      const dist: Dist = new Map();
++      for (const i of picks) {
++        const to = [after(f, s.present, i), s.blocked, s.jp, s.js, s.flagged, s.rarity] as const;
++        addTo(dist, s.forge === undefined ? encode(...to) : forgedKey(encodeState(...to), s.forge), 1 / picks.length);
++      }
++      return [{ action: f.action, cost: f.cost, dist }];
++    });
++  };
++}
+diff --git a/packages/optimizer/src/markovForgemark.ts b/packages/optimizer/src/markovForgemark.ts
+index 53026df2..1e53e4b2 100644
+--- a/packages/optimizer/src/markovForgemark.ts
++++ b/packages/optimizer/src/markovForgemark.ts
+@@ -124,12 +124,14 @@ export function createForgemark(params: ForgemarkParams): {
+   // (`looped`), and every reveal from white did until 2026-12-31.
+   const raw = createActionSpace({ ...rest, list, side, limits, prices, ...(policy ? { policy } : {}), ...(restart ? { restart } : {}), encode: encodeState });
+ 
+-  /** Blocked positions an ordinary roll occupies: a mark may take any. The bone-placed one is `markFlagged`'s. */
++  const standIns = list.reduce((m, t, i) => (t.standIn ? m | bit(i) : m), 0);
++
++  /** Blocked positions an ordinary roll occupies, and stand-ins at any tier (markovFlux.ts): a mark may take any. The bone-placed one is `markFlagged`'s. */
+   const markableBlocked = (s: McState): number[] => {
+     const out: number[] = [];
+     const flaggedIdx = flaggedTarget(s.flagged);
+     for (let i = 0; i < n; i++) {
+-      if (!has(s.blocked, i) || i === flaggedIdx) continue;
++      if (!has(s.blocked | (s.present & standIns), i) || i === flaggedIdx) continue;
+       if (representative(list[i]!).source !== 'normal') continue;
+       out.push(i);
+     }
+@@ -142,7 +144,7 @@ export function createForgemark(params: ForgemarkParams): {
+    */
+   const reveal = (s: McState, a: number, b: number, marks: number, floor: number, bone: { readonly prefix: number; readonly suffix: number } = NO_BONE): { dist: Dist; brick: number } | null => {
+     const k = a + b + popcount(marks);
+-    const pre: McState = { ...s, blocked: s.blocked & ~marks, jp: s.jp - a, js: s.js - b };
++    const pre: McState = { ...s, present: s.present & ~marks, blocked: s.blocked & ~marks, jp: s.jp - a, js: s.js - b };
+     let frontier: Dist = new Map([[encodeState(pre.present, pre.blocked, pre.jp, pre.js, pre.flagged, pre.rarity), 1]]);
+     let brick = 0;
+     for (let draw = 0; draw < k; draw++) {
+@@ -164,7 +166,7 @@ export function createForgemark(params: ForgemarkParams): {
+         if (mass <= 0) return null;
+         for (const [toKey, to, q] of kept) {
+           const pq = p * q / mass;
+-          if ((to.blocked & ~st.blocked) !== 0) brick += pq; // a position fractured below its tier, or blocked
++          if ((to.blocked & ~st.blocked & ~standIns) !== 0) brick += pq; // a position fractured below its tier, or blocked
+           else addTo(next, toKey, pq);
+         }
+       }
+@@ -173,8 +175,11 @@ export function createForgemark(params: ForgemarkParams): {
+     const dist: Dist = new Map();
+     for (const [key, p] of frontier) {
+       const f = decodeState(key);
+-      const tag: ForgeTag = { fp: f.present & ~s.present, fjp: f.jp - pre.jp, fjs: f.js - pre.js };
+-      addTo(dist, forgedKey(encodeState(f.present, pre.blocked, pre.jp, pre.js, s.flagged, 'rare'), tag), p);
++      // A stand-in it landed is locked, so to this craft it's fractured junk like any other.
++      const lost = standIns & (f.present | f.blocked) & ~(pre.present | pre.blocked);
++      const lostOn = (sd: readonly number[]): number => sd.filter((i) => has(lost, i)).length;
++      const tag: ForgeTag = { fp: f.present & ~pre.present & ~lost, fjp: f.jp - pre.jp + lostOn(side.prefix), fjs: f.js - pre.js + lostOn(side.suffix) };
++      addTo(dist, forgedKey(encodeState(f.present & ~lost, pre.blocked, pre.jp, pre.js, s.flagged, 'rare'), tag), p);
+     }
+     return { dist, brick };
+   };
+@@ -187,7 +192,7 @@ export function createForgemark(params: ForgemarkParams): {
+     const acts = [...marking(s, false), ...(orbBelow === undefined ? [] : markedOrb(s, orbBelow))];
+     const i = flaggedTarget(s.flagged);
+     // What the bone placed: junk, or a wanted mod below its tier. A wanted one at its tier is never marked.
+-    if (s.flagged === FLAG_JUNK_PREFIX || s.flagged === FLAG_JUNK_SUFFIX || (i >= 0 && has(s.blocked, i))) {
++    if (s.flagged === FLAG_JUNK_PREFIX || s.flagged === FLAG_JUNK_SUFFIX || (i >= 0 && has(s.blocked | (s.present & standIns), i))) {
+       acts.push(...marking(s, true));
+     }
+     return acts;
+@@ -238,10 +243,10 @@ export function createForgemark(params: ForgemarkParams): {
+    * and no family.
+    */
+   const markedOrb = (s: McState, below: number): ActionDef[] => {
+-    const { present, blocked, jp, js } = lockable(s, list);
++    const { present, blocked, spare, jp, js } = lockable(s, list);
+     const open = present.length + blocked.length + jp + js;
+     // With nothing wanted to lock, the orb only adds a price to what the marks do alone.
+-    if (open < FRACTURE_MIN_MODS || present.length === 0) return [];
++    if (open < FRACTURE_MIN_MODS || present.length === 0 || spare.length > 0) return []; // beside a Flux's stand-in it's never offered
+     const mayMark = markableBlocked(s);
+     const acts: ActionDef[] = [];
+     for (let m = 0; m < 1 << mayMark.length; m++) {
+diff --git a/packages/optimizer/src/markovFracture.ts b/packages/optimizer/src/markovFracture.ts
+index 7b29c5e2..85f370d5 100644
+--- a/packages/optimizer/src/markovFracture.ts
++++ b/packages/optimizer/src/markovFracture.ts
+@@ -36,13 +36,15 @@ const ORB: McAction = { currency: 'fracture' };
+  * ordinary modifier of the same family, and leaving it out priced a lock on it at nothing (random craft 165, 2026-12-31).
+  */
+ export function lockable(s: McState, list: readonly McTarget[]): {
+-  readonly present: readonly number[]; readonly blocked: readonly number[]; readonly jp: number; readonly js: number;
++  readonly present: readonly number[]; readonly blocked: readonly number[]; readonly spare: readonly number[]; readonly jp: number; readonly js: number;
+ } {
+   const flaggedIdx = flaggedTarget(s.flagged);
+   const on = (mask: number): number[] => list.flatMap((_, i) => (has(mask, i) && i !== flaggedIdx ? [i] : []));
+   return {
+-    present: on(s.present).filter((i) => representative(list[i]!).source !== 'desecrated'),
+-    blocked: on(s.blocked),
++    present: on(s.present).filter((i) => representative(list[i]!).source !== 'desecrated' && !list[i]!.standIn),
++    blocked: on(s.blocked).filter((i) => !list[i]!.standIn),
++    // A stand-in (markovFlux.ts) is junk to lock like any other, whatever its tier.
++    spare: on(s.present | s.blocked).filter((i) => list[i]!.standIn),
+     jp: s.jp - (s.flagged === FLAG_JUNK_PREFIX ? 1 : 0),
+     js: s.js - (s.flagged === FLAG_JUNK_SUFFIX ? 1 : 0),
+   };
+@@ -53,16 +55,17 @@ export function fractureActions(s: McState, list: readonly McTarget[], prices: P
+   if (s.rarity !== 'rare' || s.forge !== undefined) return [];
+   // Fractured already, by the essence that placed it (`Mod.fractures`).
+   if (list.some((t, i) => t.fractured && has(s.present, i))) return [];
+-  const { present, blocked, jp, js } = lockable(s, list);
+-  const n = present.length + blocked.length + jp + js;
++  const { present, blocked, spare, jp, js } = lockable(s, list);
++  const n = present.length + blocked.length + spare.length + jp + js;
+   if (n < FRACTURE_MIN_MODS || (blocked.length > 0 && !canRestart)) return [];
+   const dist: Dist = new Map();
+-  const lock = (tag: ForgeTag, junkP: number, junkS: number, p: number): void => {
+-    addTo(dist, forgedKey(encodeState(s.present, s.blocked, junkP, junkS, s.flagged, 'rare'), tag), p);
++  const lock = (tag: ForgeTag, junkP: number, junkS: number, p: number, off = 0): void => {
++    addTo(dist, forgedKey(encodeState(s.present & ~off, s.blocked & ~off, junkP, junkS, s.flagged, 'rare'), tag), p);
+   };
+   for (const i of present) lock({ fp: bit(i), fjp: 0, fjs: 0 }, s.jp, s.js, 1 / n);
+   if (jp > 0) lock({ fp: 0, fjp: 1, fjs: 0 }, s.jp - 1, s.js, jp / n);
+   if (js > 0) lock({ fp: 0, fjp: 0, fjs: 1 }, s.jp, s.js - 1, js / n);
++  for (const i of spare) lock(list[i]!.type === 'prefix' ? { fp: 0, fjp: 1, fjs: 0 } : { fp: 0, fjp: 0, fjs: 1 }, s.jp, s.js, 1 / n, bit(i));
+   if (blocked.length > 0) addTo(dist, BRICK_KEY, blocked.length / n);
+   return [{ action: ORB, cost: actionCostOf(prices, ORB), dist }];
+ }
+diff --git a/packages/optimizer/src/markovFromItem.ts b/packages/optimizer/src/markovFromItem.ts
+index 0872daba..06fe39fc 100644
+--- a/packages/optimizer/src/markovFromItem.ts
++++ b/packages/optimizer/src/markovFromItem.ts
+@@ -37,6 +37,7 @@ import { pricesForBase } from './cost.ts';
+ import type { TierTarget } from './optimize.ts';
+ import type { Spare } from './slots.ts';
+ import type { McAction } from './markovActions.ts';
++import type { FluxUse } from './markovFlux.ts';
+ import type { PolicyEdge, PolicyNode, RouteTable } from './markovRoute.ts';
+ import type { Holding } from './markovStarts.ts';
+ import type { ReplayOptions, ReplayReport } from './markovReplay.ts';
+@@ -70,6 +71,8 @@ export interface MarkovResult {
+    * `bound`, are then those of the best plan without the omen.
+    */
+   readonly omenUntried?: true;
++  /** What it makes of Fluxes, where one makes a modifier the craft wants (markovFlux.ts). */
++  readonly fluxes?: FluxUse;
+   /** Minimum expected cost (exalt-equivalents) to reach the target under the optimal policy. */
+   readonly expectedCost: number;
+   /** False when a target mod can't be rolled at all (ungettable at this item level) — cost is ∞. */
+diff --git a/packages/optimizer/src/markovLattice.ts b/packages/optimizer/src/markovLattice.ts
+index daa55fed..c2c45987 100644
+--- a/packages/optimizer/src/markovLattice.ts
++++ b/packages/optimizer/src/markovLattice.ts
+@@ -10,6 +10,7 @@ import { BRICK_KEY, FLAG_NONE, bit, decodeState, enumerateStates, forgedKey, mar
+ import { createForgemark, loopSides } from './markovForgemark.ts';
+ import { fractureActions } from './markovFracture.ts';
+ import { createBloodvial } from './markovBloodvial.ts';
++import { createFluxes } from './markovFlux.ts';
+ import type { CompiledAction } from './markovCompile.ts';
+ import { createCompiler } from './markovCompile.ts';
+ import type { MarkovOptions } from './markovFromItem.ts';
+@@ -52,9 +53,13 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       : { restart: { cost: opts.restartCost, dist: new Map([[restartKey, 1]]) } }),
+   };
+   const { actionsOf, rolls, landingsOf } = createActionSpace({ ...spaceParams, encode });
++  /** From an item with the Mark of the Abyssal Lord on, the next move is the bone (markovActions.ts). */
++  const unmarked = (moves: ((s: McState) => ActionDef[]) | undefined) => moves && ((s: McState): ActionDef[] => (markSideOf(s) === undefined ? moves(s) : []));
+   // A miss is only ever started over from, so where the craft can't be, no vial is offered.
+   const vialActions = !p.bloodvials || opts.restartCost === undefined ? undefined
+-    : createBloodvial({ data, prices, policy: opts.policy, level, pools, list, encode, named: !p.symmetric });
++    : unmarked(createBloodvial({ data, prices, policy: opts.policy, level, pools, list, encode, named: !p.symmetric }));
++
++  const fluxActions = typeof p.fluxes !== 'object' ? undefined : unmarked(createFluxes({ prices, policy: opts.policy, list, classes: p.classes, encode }));
+ 
+   // Only enumerate the rarities the craft can actually occupy. A from-item craft is Rare throughout,
+   // so it keeps exactly the state space (and solve time) it had before rarity existed; a craft that
+@@ -209,7 +214,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+         allStates.push(key);
+         if (finishedIn(base, tag)) { finishes = true; goalKeys.add(key); forgedFill.set(key, Math.max(0, fillCostOf(s) - (tag.fjp + tag.fjs) * perSlot)); }
+       }
+-      classes.push({ first, end: allStates.length, actionsOf: finishes || !restartOnly ? cls.actionsOf : () => restartOnly });
++      classes.push({ first, end: allStates.length, actionsOf: !finishes && restartOnly ? () => restartOnly : fluxActions ? (s) => [...cls.actionsOf(s), ...fluxActions(s)] : cls.actionsOf });
+     }
+   }
+   if (brick) {
+@@ -255,7 +260,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+     forging[i] = undefined; // each holds a table of outcomes: not kept once compiled
+     return locking ?? [];
+   };
+-  const unforgedMoves = (s: McState, i: number): ActionDef[] => [...actionsOf(s), ...lockingAt(i), ...(vialActions?.(s) ?? [])];
++  const unforgedMoves = (s: McState, i: number): ActionDef[] => [...actionsOf(s), ...lockingAt(i), ...(vialActions?.(s) ?? []), ...(fluxActions?.(s) ?? [])];
+   /** The moves the craft without locks has there, and after them those that lock. One it never met is worked out here. */
+   const takenOver = (i: number, { compiled: had }: McLattice): string | undefined => (had[i]!.length === 0 ? buildOne(i, unforgedMoves)
+     : compiler.adopt(i, allStates[i]!, had[i]!, lockingAt(i)));
+diff --git a/packages/optimizer/src/markovLevels.ts b/packages/optimizer/src/markovLevels.ts
+index cd6b1d4c..d15ca699 100644
+--- a/packages/optimizer/src/markovLevels.ts
++++ b/packages/optimizer/src/markovLevels.ts
+@@ -335,7 +335,7 @@ export function createLevels(ctx: LevelsContext) {
+ 
+   return {
+     info, bands: K, carvedBand,
+-    boneBands,
++    boneBands, offPosition,
+     /** The band a modifier is read in where it arrives by a move that cannot say: the lowest a wanted one can have. */
+     lowestBand: (i: number): number => targetBand[i]!, bandOf, tracked,
+     tagOf: (x: Banded): SeenTag => tagIn(info, x), isPlain: (x: Banded): boolean => plainIn(info, x),
+diff --git a/packages/optimizer/src/markovLocate.ts b/packages/optimizer/src/markovLocate.ts
+index f8c0b4a7..a861d9c2 100644
+--- a/packages/optimizer/src/markovLocate.ts
++++ b/packages/optimizer/src/markovLocate.ts
+@@ -8,6 +8,7 @@
+ import type { ItemState, PatchData } from '../../engine/src/types.ts';
+ import { isEssenceMod } from '../../engine/src/probability.ts';
+ import { isAbyssalMark } from '../../engine/src/bone.ts';
++import { isOddPick } from './markovFlux.ts';
+ import { bandedKey } from './markovLevels.ts';
+ import type { OwnMod, RouteTable } from './markovRoute.ts';
+ import type { McTarget, StateKey } from './markovState.ts';
+@@ -64,10 +65,13 @@ export function keyOfItem(table: RouteTable, data: PatchData, item: ItemState):
+   }
+ 
+   // One crafted modifier an item: where the plan lands one, another that's in no position can't pass for plain junk.
+-  const stray = [...item.prefixes, ...item.suffixes].some((p) => { const m = data.mods.get(p.modId); return m !== undefined && isEssenceMod(m) && !isAbyssalMark(m) && !idxOf.has(p.modId); });
+-  if (stray && table.actions.some((a) => a.currency === 'perfect-essence' || a.currency === 'essence')) {
++  const strays = [...item.prefixes, ...item.suffixes].flatMap((p) => { const m = data.mods.get(p.modId); return m && !idxOf.has(m.id) ? [m] : []; });
++  if (strays.some((m) => isEssenceMod(m) && !isAbyssalMark(m)) && table.actions.some((a) => a.currency === 'perfect-essence' || a.currency === 'essence')) {
+     return { ok: false, reason: 'That item has a crafted modifier this plan doesn’t want, and the plan lands one of its own.' };
+   }
++  if (strays.some(isOddPick) && table.actions.some((a) => a.currency === 'flux')) {
++    return { ok: false, reason: 'That item has a resistance a Flux could pick, and this plan can’t follow what it would become.' };
++  }
+ 
+   const s = classifyStart(data, item, list, idxOf, new Map(at.blocks), false, at.marks === true);
+   const key = encoderFor(at.classes.map((c) => [...c]))(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity);
+diff --git a/packages/optimizer/src/markovMethod.ts b/packages/optimizer/src/markovMethod.ts
+index 57e873bf..c1c88d1d 100644
+--- a/packages/optimizer/src/markovMethod.ts
++++ b/packages/optimizer/src/markovMethod.ts
+@@ -759,7 +759,7 @@ export function specOf(t: Pick<RouteTable, 'positions' | 'slotMasks'>, a: McActi
+   switch (a.currency) {
+     case 'restart': return { currency: 'restart' };
+     case 'chaos': return a.whittling || a.strength ? undefined : { currency: 'chaos', ...(a.side ? { side: a.side } : {}) };
+-    case 'forgemark': case 'fracture': case 'greater-exalt': case 'bloodvial': return undefined; // no rule names these yet (v1)
++    case 'forgemark': case 'fracture': case 'greater-exalt': case 'bloodvial': case 'flux': return undefined; // no rule names these yet (v1)
+     case 'exalt': { // nor a catalysed Exalt
+       if (a.catalyst !== undefined) return undefined;
+       return { currency: 'exalt', strength: a.strength, ...(a.side ? { side: a.side } : {}) };
+diff --git a/packages/optimizer/src/markovProblem.ts b/packages/optimizer/src/markovProblem.ts
+index a1de608c..98923bc9 100644
+--- a/packages/optimizer/src/markovProblem.ts
++++ b/packages/optimizer/src/markovProblem.ts
+@@ -28,7 +28,9 @@ import type { McRarity, McState, McTarget } from './markovState.ts';
+ import { bit, classifyStart, encodeState, has, isAccepting, popcount, prefUsed, representative, sideIndexOf, sufUsed } from './markovState.ts';
+ import { flagFieldsOf } from './markovRoute.ts';
+ import { resolveSiblings } from './markovSiblings.ts';
+-import { MAX_POSITIONS, fitTwins } from './essenceTwins.ts';
++import { MAX_POSITIONS, fitTwins, positionsWithoutTwins } from './essenceTwins.ts';
++import type { FluxUse } from './markovFlux.ts';
++import { standInsFor } from './markovFlux.ts';
+ import type { MarkovOptions, MarkovResult } from './markovFromItem.ts';
+ 
+ /** A phase that answers outright: a refusal, or an item that is already finished. */
+@@ -220,13 +222,19 @@ export function resolveProblem(
+     : catalystTagsFor(start.base.category).filter((tag) => prices.currency[catalystKey(tag)] !== undefined && !opts.policy?.excluded.has(catalystKey(tag))
+       && targets.some((t) => { const m = resolveMod(data, t.modId); return m.source === 'normal' && hasCatalystTag(m, tag); }));
+   const catalysts = tags.length === 0 ? undefined : { tags, times: opts.catalysts === undefined || opts.catalysts === false ? RULES.catalystTimes ?? CATALYST_TIMES : opts.catalysts };
++  // The resistances a Flux could turn into a wanted one (markovFlux.ts), if the model has room for them.
++  const forFlux = standInsFor({ data, prices, policy: opts.policy, pools, start, cands });
++  const room = MAX_POSITIONS - positionsWithoutTwins(data, pools, targets, cands, desecratable);
++  const standIns = Array.isArray(forFlux) && forFlux.length <= room ? forFlux : [];
++  const fluxes: FluxUse | undefined = !Array.isArray(forFlux) ? forFlux : forFlux.length > room ? 'no-room'
++    : { standIns: standIns.map(({ mods: [m] }) => ({ modId: m!.mod.id, tierDisplay: m!.mod.tiers.length - m!.minIndex })) };
+   /*
+    * ESSENCE TWINS are offered, not asked for (essenceTwins.ts). Each costs a position, and a craft whose
+    * named targets and their siblings already fill the model must not be refused for an offer the player
+    * never made — so twins are kept only while they fit, the one on the RAREST roll first: that is where
+    * forcing the mod saves the most rolls. With none to drop this is the list as given.
+    */
+-  const fitted = fitTwins(data, pools, level, targets, cands, desecratable);
++  const fitted = fitTwins(data, pools, level, targets, cands, desecratable, standIns.length);
+   const kept = fitted.targets;
+   cands.length = 0;
+   cands.push(...fitted.cands);
+@@ -260,7 +268,7 @@ export function resolveProblem(
+   // A crafted mod the item starts with blocks a target of its family too, and no pool offers it.
+   const heldCrafted = [...start.prefixes, ...start.suffixes].filter((p) => p.fractured !== true)
+     .map((p) => resolveMod(data, p.modId)).filter((m) => isEssenceMod(m) && !isAbyssalMark(m)); // the Mark's way off is the bone
+-  const siblings = resolveSiblings(data, pools, merged.targets, desecratable, rivals, heldCrafted, cands.some((c) => isEssenceMod(c.mod)));
++  const siblings = resolveSiblings(data, pools, [...merged.targets, ...standIns], desecratable, rivals, heldCrafted, cands.some((c) => isEssenceMod(c.mod)));
+   const list = siblings.list;
+   const n = list.length;
+   if (n > MAX_CANDIDATES) {
+@@ -643,7 +651,7 @@ export function resolveProblem(
+     remover, removerOn, fillers, catalysts, mark: marked,
+     data, start, prices, level, baseLimits, limits, spare, pools, locked, list, n, slots, slotMasks, goalMasks, siblings,
+     idsOf, desecratedBit, conflicts, idxOf, side, exaltPrice, fillCostOf, classes, encode, onlyCanonical, s0,
+-    restartKey, isGoal, desecratable, bloodvials, symmetric: encode !== encodeState, lockCeiling: opts.lockCeiling,
++    restartKey, isGoal, desecratable, bloodvials, fluxes, symmetric: encode !== encodeState, lockCeiling: opts.lockCeiling,
+     // Not where positions are interchangeable: a mark names a position, and the canonical spelling of a
+     // state may hold a different one than the real item (markovSymmetry.ts) — the replay could not follow.
+     forgemarkGrades: encode === encodeState ? forgemarkGrades : [],
+diff --git a/packages/optimizer/src/markovReadout.ts b/packages/optimizer/src/markovReadout.ts
+index 8a39e7e6..40bfc9ba 100644
+--- a/packages/optimizer/src/markovReadout.ts
++++ b/packages/optimizer/src/markovReadout.ts
+@@ -223,6 +223,7 @@ export function readOut(
+   return {
+     expectedCost: startCost, feasible: true, converged, bound, nodes, edges, policy,
+     ...(bones ? { bones } : {}),
++    ...(p.fluxes ? { fluxes: p.fluxes } : {}),
+     ...(bare !== undefined ? { bareCost: bare } : {}),
+     ...(holdings.length > 0 ? { holdings } : {}),
+     // A CEILING's plan too (`bound: 'upper'`, a from-white craft that stopped early): phase B descends from
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index def23cd5..77d90953 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -24,7 +24,7 @@ import {
+ import { limitsOf, sideLimit } from '../../engine/src/item.ts';
+ import { hasCatalystTag } from './markovCatalyst.ts';
+ import type { McAction } from './markovActions.ts';
+-import { markFloorAt } from './cost.ts';
++import { RULES, markFloorAt } from './cost.ts';
+ import { FRACTURE_MIN_MODS } from './markovFracture.ts';
+ import type { McState, McTarget, StateEncoder, StateKey } from './markovState.ts';
+ import { BRICK_KEY, bit, classifyStart, decodeState, encodeState as encodeStateRaw, forgedKey, isBrick } from './markovState.ts';
+@@ -264,6 +264,21 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     const { mod } = byWeight(could);
+     return place(left, 'suffix', { modId: mod.id, tierName: mod.tiers[0]!.name, fractured: true }, item.rarity);
+   };
++  /** A Flux (markovFlux.ts): one of the resistances it takes, picked at random, becomes its own at the tier the table gives. */
++  const flux = (name: string, item: ItemState): ItemState | undefined => {
++    const f = RULES.fluxes?.fluxes.find((x) => x.name === name);
++    if (!f || item.rarity !== 'rare') return undefined;
++    const kind = (p: PlacedMod): string => familiesOf(resolveMod(data, p.modId))[0]!;
++    const could = item.suffixes.filter((p) => f.from[kind(p)] !== undefined);
++    // The plan was to keep away from an item with any of these on it.
++    if (item.suffixes.some((p) => RULES.fluxes!.alsoPicks.includes(kind(p))) || could.some((p) => p.fractured || isFlagged(p) || resolveMod(data, p.modId).source !== 'normal')) return undefined;
++    const [hit] = pickSome(could, 1);
++    const made = start.base.pools.normal.suffixes.map((id) => resolveMod(data, id)).find((m) => familiesOf(m)[0] === f.makes);
++    const tier = hit && made?.tiers[f.from[kind(hit)]![resolveMod(data, hit.modId).tiers.findIndex((t) => t.name === hit.tierName)]!];
++    if (!made || !tier) return undefined;
++    const left = { ...item, suffixes: item.suffixes.filter((p) => p !== hit) };
++    return familyAvailable(data, left, made) ? place(left, 'suffix', { modId: made.id, tierName: tier.name }, item.rarity) : undefined;
++  };
+   /** A Fracturing Orb (`fractureActions`): one of four or more modifiers no bone placed, evenly, is locked. */
+   const fracture = (item: ItemState): ItemState | undefined => {
+     const all = [...item.prefixes, ...item.suffixes];
+@@ -420,6 +435,8 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         return fracture(item);
+       case 'bloodvial':
+         return bloodvial(action, item);
++      case 'flux':
++        return flux(action.flux, item);
+       case 'essence': {
+         // A regular Essence forces its mod at the level bought and turns the Magic item Rare (`essenceOutcomes`).
+         const mod = resolveMod(data, action.target);
+diff --git a/packages/optimizer/src/markovRoute.ts b/packages/optimizer/src/markovRoute.ts
+index f6962354..6731e6d2 100644
+--- a/packages/optimizer/src/markovRoute.ts
++++ b/packages/optimizer/src/markovRoute.ts
+@@ -69,6 +69,8 @@ export interface PolicyNode {
+   /** Set when the mod a Desecration placed is JUNK, naming the side it sits on. It blocks
+    *  re-desecrating until it is removed. */
+   readonly desecratedJunk?: 'prefix' | 'suffix';
++  /** …and which obstacle that is, if it's one. */
++  readonly desecratedObstacle?: readonly string[];
+   /** Set when the mod a Desecration placed is one of the TARGETS — that position's mod ids. Blocks
+    *  re-desecrating just the same, which is why keeping it can cost more than it looks. */
+   readonly desecratedTarget?: readonly string[];
+@@ -324,15 +326,15 @@ export function distanceToGoal(st: McState, slotMasks: readonly number[], obstac
+  */
+ export function flagFieldsOf(
+   st: McState, positions: readonly (readonly string[])[], obstacles: ObstacleMasks,
+-): { desecratedJunk?: 'prefix' | 'suffix'; desecratedTarget?: readonly string[]; abyssalMark?: 'prefix' | 'suffix' } {
++): { desecratedJunk?: 'prefix' | 'suffix'; desecratedObstacle?: readonly string[]; desecratedTarget?: readonly string[]; abyssalMark?: 'prefix' | 'suffix' } {
+   if (st.flagged === FLAG_JUNK_PREFIX) return { desecratedJunk: 'prefix' };
+   if (st.flagged === FLAG_JUNK_SUFFIX) return { desecratedJunk: 'suffix' };
+   const marked = markSideOf(st);
+   if (marked !== undefined) return { abyssalMark: marked };
+   const i = flaggedTarget(st.flagged);
+   // A bone that placed an OBSTACLE placed a mod nobody wanted — junk, to the reader, on its side.
+-  if (i >= 0 && has(obstacles.prefix, i)) return { desecratedJunk: 'prefix' };
+-  if (i >= 0 && has(obstacles.suffix, i)) return { desecratedJunk: 'suffix' };
++  if (i >= 0 && has(obstacles.prefix, i)) return { desecratedJunk: 'prefix', desecratedObstacle: positions[i]! };
++  if (i >= 0 && has(obstacles.suffix, i)) return { desecratedJunk: 'suffix', desecratedObstacle: positions[i]! };
+   return i >= 0 ? { desecratedTarget: positions[i]! } : {};
+ }
+ 
+diff --git a/packages/optimizer/src/markovSiblings.ts b/packages/optimizer/src/markovSiblings.ts
+index df09737e..480d5f3d 100644
+--- a/packages/optimizer/src/markovSiblings.ts
++++ b/packages/optimizer/src/markovSiblings.ts
+@@ -132,8 +132,10 @@ export function resolveSiblings(
+   for (const mod of loneRivals) groups.set(mod.id, [mod]);
+ 
+   const list: McTarget[] = [...targets];
+-  let prefix = 0;
+-  let suffix = 0;
++  // A stand-in (markovFlux.ts) comes in as a target, so that what blocks it is found, and is an obstacle all the same.
++  const standIns = (side: 'prefix' | 'suffix'): number => targets.reduce((m, t, i) => (t.standIn && t.type === side ? m | bit(i) : m), 0);
++  let prefix = standIns('prefix');
++  let suffix = standIns('suffix');
+   for (const mods of groups.values()) {
+     const type = mods[0]!.type;
+     if (type === 'prefix') prefix |= bit(list.length); else suffix |= bit(list.length);
+diff --git a/packages/optimizer/src/markovState.ts b/packages/optimizer/src/markovState.ts
+index 9931fcd5..1ae87b30 100644
+--- a/packages/optimizer/src/markovState.ts
++++ b/packages/optimizer/src/markovState.ts
+@@ -76,6 +76,8 @@ export interface McTarget {
+   /** An essence twin's position (`TierTarget.essenceTwin`): at most one is ever on the item, and never
+    *  blocked — what takes its family is written on the rolled mod it stands for. Absent on every other position. */
+   readonly twin?: true;
++  /** An obstacle a Flux can turn into something wanted (markovFlux.ts). Alone among obstacles it has a tier: too low a one is blocked. */
++  readonly standIn?: true;
+ }
+ 
+ /** Any member: they share side, families, source and lock state, so member 0 answers for the target. */
+@@ -526,7 +528,7 @@ export function classifyStart(
+   /**
+    * Read fractured mods as a Forgemark reveal's (`ForgeTag`) rather than as part of the base — true only
+    * on a craft that began with none (the replay of a Forgemark plan). A fractured target at tier is `fp`,
+-   * fractured junk `fjp` / `fjs`, and a fractured roll that blocks a target is the BRICK.
++   * fractured junk `fjp` / `fjs`, a stand-in's too, and a fractured roll that blocks a target is the BRICK.
+    */
+   forged = false,
+   /** Read the Mark of the Abyssal Lord as such, in a craft that plays it; anywhere else it is plain junk. */
+@@ -548,6 +550,8 @@ export function classifyStart(
+       const i = idxOf.get(p.modId);
+       // Not a mod its own essence fractured (`Mod.fractures`): the forged classes spell only what a reveal landed.
+       const locked = forged && p.fractured === true && !(i !== undefined && list[i]!.fractured);
++      const at = i ?? blocks.get(p.modId);
++      if (locked && at !== undefined && list[at]!.standIn) { if (side === 'prefix') fjp++; else fjs++; continue; }
+       if (i === undefined) {
+         // A different mod of a target's family blocks that target just as its own off-tier roll does.
+         const sibOf = blocks.get(p.modId);
+diff --git a/packages/optimizer/src/markovWhittled.ts b/packages/optimizer/src/markovWhittled.ts
+index 1ae1d61c..0ed87813 100644
+--- a/packages/optimizer/src/markovWhittled.ts
++++ b/packages/optimizer/src/markovWhittled.ts
+@@ -481,6 +481,16 @@ export function whittledLattice(p: McProblem, l: BuiltLattice, solved: McSolved,
+         });
+         return out;
+       }
++      case 'flux': {
++        // The one it changed goes and the wanted one comes, at a level to match.
++        forEachOutcome(a, plain, (t, q) => {
++          const now = decodeState(allStates[t]!).present;
++          const [gone, came] = [x.present & ~now, now & ~x.present].map((mask) => 31 - Math.clz32(mask)) as [number, number];
++          const band = Math.max(levels.tracked[gone] ? x.at[gone]! : levels.lowestBand(gone), levels.lowestBand(came));
++          to(out, place(nodeOf(levels.onPresent(levels.offPosition(x, gone), came, band))), q);
++        });
++        return out;
++      }
+       default:
+         return undefined;
+     }
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index e1663bdc..914d9988 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -536,6 +536,7 @@ export function actionLabel(data: PatchData, action: McAction): string {
+     const suffix = action.mark === 'junk' ? 'any unwanted suffix' : action.mark === 'desecrated' ? 'the desecrated suffix' : 'the blocking suffix';
+     return `Bloodvial of ${action.vial.charAt(0).toUpperCase()}${action.vial.slice(1)} · mark ${suffix}, reveal`;
+   }
++  if (action.currency === 'flux') return `${action.flux.charAt(0).toUpperCase()}${action.flux.slice(1)} Flux`;
+   // Its omens named in full, as the step planners name them: "+ Whittling" alone would not say which orb it modifies.
+   if (action.currency === 'chaos') {
+     const erasure = action.side ? ` + Omen of ${action.side === 'prefix' ? 'Sinistral' : 'Dextral'} Erasure` : '';
+@@ -698,6 +699,7 @@ function mapNode(
+     ...(nd.worst ? { worst: nd.worst } : {}),
+     ...(nd.desecratedJunk ? { desecratedJunk: nd.desecratedJunk } : {}),
+     ...(nd.abyssalMark ? { abyssalMark: nd.abyssalMark } : {}),
++    ...(nd.desecratedObstacle ? { desecratedObstacle: label(nd.desecratedObstacle) } : {}),
+     ...(nd.desecratedTarget ? { desecratedTarget: label(nd.desecratedTarget) } : {}),
+     ...(nd.fractured ? { fractured: { ...nd.fractured, mods: nd.fractured.mods.map(label) } } : {}),
+     isStart: nd.isStart,
+@@ -824,6 +826,7 @@ export function mapMarkov(
+     ...(res.tooMany ? { tooMany: true as const } : {}),
+     ...(res.withoutBones ? { withoutBones: true as const } : {}),
+     ...(res.omenUntried ? { omenUntried: true as const } : {}),
++    ...(res.fluxes ? { fluxes: res.fluxes } : {}),
+   };
+ }
+ 
+diff --git a/src/lib/engineTypes.ts b/src/lib/engineTypes.ts
+index e1d9b7f0..1a20deee 100644
+--- a/src/lib/engineTypes.ts
++++ b/src/lib/engineTypes.ts
+@@ -5,6 +5,7 @@ import type { PricePart } from '../../packages/optimizer/src/cost.ts';
+ import type { CurrencyTier, ItemLimits } from '../../packages/engine/src/types.ts';
+ import type { PlanStep } from '../../packages/engine/src/plan.ts';
+ import type { PricedStep } from '../../packages/optimizer/src/cost.ts';
++import type { FluxUse } from '../../packages/optimizer/src/markovFlux.ts';
+ import type { PolicyNode, RouteTable } from '../../packages/optimizer/src/markovRoute.ts';
+ import type { Method, NotPossibleWhy } from '../../packages/optimizer/src/markovMethod.ts';
+ 
+@@ -385,6 +386,8 @@ export interface EnginePolicyNode {
+   readonly desecratedJunk?: 'prefix' | 'suffix';
+   /** One of the unwanted modifiers, on this side, is the Mark of the Abyssal Lord: the next bone replaces it. */
+   readonly abyssalMark?: 'prefix' | 'suffix';
++  /** The obstacle that is, if it's one, by its text. */
++  readonly desecratedObstacle?: string;
+   /** What a Forgemark reveal or a Fracturing Orb fractured here: wanted mods kept for good, and junk locked on each side (not
+    *  in `junkPrefixes` / `junkSuffixes`). `brick`: a wanted mod fractured below its tier — start over. */
+   readonly fractured?: {
+@@ -514,6 +517,8 @@ export interface EngineMarkovResult {
+   readonly places?: readonly EnginePlace[];
+   /** The best plan for the craft exactly as asked: whether an essence that gives a wanted mod at another tier makes it cheaper was not settled. See optimizeItemMarkov. */
+   readonly twinsUntried?: true;
++  /** What the plan makes of Fluxes. See MarkovResult.fluxes. */
++  readonly fluxes?: FluxUse;
+   /** Average cost under the optimal policy. */
+   readonly expectedCost: number;
+   /** False when value iteration hit its sweep cap instead of converging — then `expectedCost` is a

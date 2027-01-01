@@ -1,0 +1,574 @@
+# The rules ledger: small interactions that change odds, one record each, blank line between records.
+#   depends_on  currencies, or names from mechanics.txt. The first is what sets the rule off, and can be "this or that", or "this with that" where one move has to have both ("this with that or another" too); a patch that touches any of them flags it.
+#   status   current, or recheck: still used, but every answer that leans on it says so and names its cheapest_test.
+#   matters  the kinds of item it's about, as in mechanics.txt. Left out, it's all of them.
+#   watch    the game text the rule rests on, as named in the RePoE export. node patch.mjs compares these.
+#   engine   the switches craft.mjs sets before it solves, or "none" with the reason.
+#   if_wrong "cheaper" where being wrong could only make a craft cheaper than the answer says. Then it's no reason to look for another route.
+# To correct one, follow CLAUDE.md's section on testing a rule. "The owner" is whose planner this is: he plays, and tests them.
+
+id: fracture-needs-four-fracturable
+rule: A Fracturing Orb needs a rare with at least 4 fracturable modifiers. Desecrated ones can't be fractured and don't count.
+effect: Best chance at one chosen modifier is 1 in 4. It was 1 in 3 with three normal and one desecrated.
+depends_on: Fracturing Orb, Desecration
+league: core
+source: 1.0.0 patch notes and in-game keyword text (confirmed); effect is inference
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: hover the orb over a rare with 3 normal and 1 desecrated modifier; it should refuse
+watch: base_items/Fracturing Orb, keywords/Fracture, keywords/Abyssalify
+engine: none (built into the engine)
+
+id: abyss-mark-becomes-desecrated
+rule: A bone on an item with Mark of the Abyssal Lord always replaces the mark with an unrevealed desecrated modifier of a higher tier.
+effect: Essence of the Abyss + an Omen of Crystallisation + a bone rerolls one chosen prefix or suffix. Without the omen the essence takes any modifier, which is cheaper where all of them are junk. The bone leaves out the lowest modifiers, under level 33 at item level 82, so the loop hits more often: craft A costs 89c, not 114c without that, and 17 of the check's 44 crafts are 1% to 33% cheaper (the check's prices). An Essence of the Abyss can't be used on an item with a revealed desecrated modifier. Take that one off another way and it works again. If both sides have room once the essence has taken one off, the Mark goes on either, counted as even.
+depends_on: Essence of the Abyss, Crystallisation omens, Desecration
+league: core
+source: in-game keyword text (confirmed); that it can't repeat was tested by the owner in game, 28 Dec 2026 (number of tries not given), and two other tools agree; "higher tier" is explained nowhere, and two counts agree on what it means at item level 82 (corroborated): community testing on poe2fun puts the cutoff at modifier level 33 (the owner, 1 Jan 2027), and POE2HTC's owner saw levels 32 to 79 in 15 offers at item level 78 to 80, so takes 40% of the item's level; how it goes at other item levels is inference; which side the Mark goes on where both have room is inference, POE2HTC's and ours
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed for the loop, the owner has tried it. For which side the Mark goes on, which moves a craft by about 1%: use an Essence of the Abyss with an Omen of Dextral Crystallisation on a junk Rare with 1 prefix and 2 suffixes. If the Mark is ever a prefix, it goes on either
+watch: keywords/MarkofAbyssalLord, keywords/Abyssalify, base_items/Essence of the Abyss, base_items/Omen of Sinistral Crystallisation
+engine: abyssLoop = on, abyssRepeats = off, markFloor = 40, markFloorMost = 33
+
+id: one-crafted-modifier
+rule: An item holds one crafted modifier. Essences and Alloys make them, and the Mark an Essence of the Abyss puts on is one until the bone replaces it. A Lesser, plain or Greater Essence only works on a Magic item, so nothing it makes can join one that's on a Rare already.
+effect: With a wanted modifier an essence made on the item, no Alloy, Perfect Essence or Essence of the Abyss works, so a bad desecrated modifier is dearer to clear. Where the wanted one rolled, all of those still work. Until 29 December 2026 the engine had both the wrong way round. It ruled the Alloys out of any craft that wants something an essence also gives (an amulet from a video came to 82 div, not 12), and it used the Essence of the Abyss beside a crafted modifier (craft D came to 3918c, not 4273c).
+depends_on: Essence of the Abyss or Cyclonic Alloy or Sovereign Alloy
+league: core
+source: in-game keyword and item text (confirmed); that the Mark counts as one is inference: the Essence of the Abyss is worded exactly like the Alloys, and poe-2-crafting-solver takes it that way too
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed. To be sure about the Mark, use an Essence of the Abyss on a junk Rare made with a Greater Essence and nothing desecrated; it should refuse
+watch: keywords/Crafted, base_items/Essence of the Abyss, base_items/Greater Essence of Insulation
+engine: none (built into the engine)
+
+id: alloys-of-two-kinds
+rule: A few Alloys land a modifier the game counts as two or three kinds, and an item holds one of each kind. A Swift Alloy's Cast Speed on gloves and Attack Speed on a ring are both Cast Speed and Attack Speed. A Transcendent Alloy's Physical Damage and Attributes on a weapon is Strength, Dexterity and Intelligence.
+effect: Gloves can't have a Swift Alloy's Cast Speed and a rolled Attack Speed, nor a weapon a Transcendent Alloy's modifier and a rolled Dexterity. A craft that wants both is refused. Until 29 December 2026 it was priced (gloves with both came to 84c).
+depends_on: Swift Alloy or Transcendent Alloy
+league: core
+source: the modifier groups in the game's data, from RePoE (single-source). Nobody has tried it here
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: use Swift Alloys on junk Rare gloves with a rolled Attack Speed and other suffixes; Cast Speed should never end up beside the Attack Speed
+watch: mods/AlloyCastSpeedGloves1, mods/AlloyAttackSpeedRing1, mods/AlloyAttributeIncreasedLocalPhysicalDamageHybrid1
+engine: none (in the game data, build/build-engine.mjs)
+
+id: alloy-clears-a-desecrated-modifier
+rule: On boots, a Cyclonic Alloy swaps a random modifier for increased Skill Effect Duration, a suffix, and a Sovereign Alloy swaps one for increased Runic Ward, a prefix. When that side is full, the one that goes comes off it. Either can then be desecrated off, and the pair repeated.
+effect: A cheap way to clear a desecrated modifier you don't want and try the bone again (craft A, steps 6 to 9). An Alloy takes a random modifier, so it's only certain when that side is full and the desecrated one is the only modifier on it that can be removed, because the others are fractured. The engine only plays it then.
+depends_on: Cyclonic Alloy or Sovereign Alloy, Desecration
+league: core
+source: tested by the owner in game, 28 Dec 2026 (number of tries not given); "removes a random modifier" is in-game item text (confirmed); that a full side makes it certain is inference from there being nowhere else for the new modifier to go
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed, the owner has tried it
+watch: base_items/Cyclonic Alloy, base_items/Sovereign Alloy, keywords/Abyssalify
+engine: none (built into the engine)
+
+id: breach-essence-fractures
+rule: Essence of the Breach adds its +20% to Maximum Quality as a fractured modifier.
+effect: Neither Gold nor a Fracturing Orb works on the ring or amulet after it. Whether it works after them is breach-essence-on-a-fractured-item.
+depends_on: Essence of the Breach, Forgemarks, Fracturing Orb
+league: core
+source: 1.0.0 patch notes, in-game item and keyword text (confirmed)
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed, the game states it
+watch: base_items/Essence of the Breach, keywords/Forgemark, base_items/Fracturing Orb
+engine: none (built into the engine)
+
+id: breach-essence-on-a-fractured-item
+rule: An Essence of the Breach is taken to be refused on a ring or amulet that already has a fractured modifier.
+effect: A fractured modifier and the essence's +20% to Maximum Quality can't be on one item, whichever goes on first, so quality on it stops at 30%, or 50% on a Breach Ring. A craft that wants the essence can't lock anything first, which often makes it dearer. Where it would be cheaper if it works, the answer gives that cost too.
+depends_on: Essence of the Breach
+league: core
+source: inference from the owner's test of a Potent Liquid Contempt, refused on a fractured jewel (29 Dec 2026, 1 try). Its item text is worded the same as the essence's: each adds "a new guaranteed" modifier that is Crafted and Fractured, and neither says it's refused. They are the only two items like that in the game's text (RePoE, 1.0.1.2.2), with the Time-Lost jewels' Contempt
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: recheck
+if_wrong: cheaper
+cheapest_test: use an Essence of the Breach on a junk rare ring or amulet with a fractured modifier and no crafted one, because a crafted one would get it refused anyway. It's refused or it works, and one try settles it
+watch: base_items/Essence of the Breach, base_items/Potent Liquid Contempt
+engine: breachOnFractured = off
+
+id: bloodmark-odds
+rule: How often a Bloodvial brings each of its own modifiers isn't published, so they're counted as equally likely. The one you want may be far rarer.
+effect: A vial's cost is mostly this guess, so an answer also says what the craft costs if yours comes an eighth as often as an equal share. That's what the only counts there are came to, for "Gain 1 Darkness" from a Bloodvial of Sevira on an amulet: 7 in 288, where 1 in 5 would give about 58. Others report none in 35 and none in about 60, and a streamer 2 in about 13. For every other modifier but one that eighth is a guess: no count of those was found, and the ones people want tend to be the rare ones. The one is Immune to Chill from a Bloodvial of Eldra: it seems to the owner to come about 1 time in 3, from about 8 pairs of boots. That's an impression and not a count, so 1 in 3 stays a guess. But at an eighth (1 in 24) 8 pairs would show none about 7 times in 10, so its bad case is a third of an equal share, 1 in 9. There 8 pairs still show two or more about 1 time in 5.
+depends_on: Bloodvial of Eldra or Bloodvial of Komaki or Bloodvial of Rithva or Bloodvial of Sevira
+league: Conquerors of Wraeclast
+source: players' own counts (single-source, and people post dry streaks more than lucky ones): the 7 is a viewer in xTheFarmerX's stream chat who "did two tabs", and the 288 is the streamer's sum for two tabs, youtube.com/watch?v=PKyC8KkKQrI at 5:20; the 35 is that chat too (2:53) and the 60 is hearsay (3:03); equal odds are inference; the owner's impression of Immune to Chill, 29 December 2026 (single-source, not counted); how far down to try it is inference from that
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none that's cheap. Every vial used on the same kind of item is worth writing down, with which of its modifiers came
+watch: mods/Conquerors*
+engine: rareMark = 12, rareChill = 33
+
+id: bloodvial-one-suffix
+rule: A Bloodvial turns a suffix you choose, item level 65+, into a Bloodmark that reveals as one of the vial's own modifiers when reforged. One Bloodmark per item, and not on an item with a fractured modifier. Komaki is for weapons, Eldra armour, Rithva amulets and rings, Sevira amulets and belts.
+effect: On boots, 1 in 3 for Immune to Chill if the three are equally likely. A miss ends the item, so the plan uses the vial first, on a junk base (craft B). Nothing else lands one. A Hide only fits in the same reforge as the vial, and a Fracturing Orb used first rules it out.
+depends_on: Bloodvial of Eldra or Bloodvial of Komaki or Bloodvial of Rithva or Bloodvial of Sevira, Forgemarks, Fracturing Orb
+league: Conquerors of Wraeclast
+source: item and keyword text (confirmed); that it lands fractured is confirmed by the text of two real items, both the owner's boots with it as a "Fractured Suffix Modifier": Cannot be Frozen (28 December 2026, crafts/pasted/bloodmark-boots.txt) and Immune to Chill (29 December 2026, crafts/pasted/bloodmark-chill-boots.txt); that a Fracturing Orb then refuses the item is the owner's experience, no count given; item level 65 is the lowest any of its modifiers has, from the game data; equal odds are a guess (bloodmark-odds); that it works on a Magic item is single-source (one video), so it's off. Allowing it moves craft B by 0.03%
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: hover the vial over a Magic item of item level 65 or more with a suffix; it works or refuses
+watch: base_items/Bloodvial of Eldra, base_items/Bloodvial of Komaki, base_items/Bloodvial of Rithva, base_items/Bloodvial of Sevira, keywords/Bloodmark, keywords/Forgemark, mods/Conquerors*
+engine: vialOnMagic = off
+
+id: aldur-rune-converts-siblings
+rule: Socketing an Aldur rune in a rare weapon turns every modifier of its other elements into its own. Passion makes Fire, Breath Cold, Ire Lightning, and Betrayal Chaos.
+effect: The only way to have one "Gain % of Damage as Extra" modifier 2 or 3 times on a staff or wand. Roll its other elements, then socket the rune last. It takes a rune socket. A fractured modifier can't be altered, so those crafts never fracture anything.
+depends_on: Passion of Aldur or Breath of Aldur or Ire of Aldur or Betrayal of Aldur, Forgemarks, Fracturing Orb
+league: core
+source: in-game rune and Fracture keyword text (confirmed); that a fractured modifier stays as it is: 0.5.1 Hotfix 8 names all four runes (confirmed)
+changed_in: 0.5.1
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed
+watch: base_items/Passion of Aldur, base_items/Breath of Aldur, base_items/Ire of Aldur, base_items/Betrayal of Aldur, keywords/Fracture
+engine: none (built into read.mjs and the engine's rune route)
+
+id: flux-single-resistance
+rule: A Flux changes one random resistance modifier into its own kind, on a Rare item, and rolls the number again within the new tier. Its text says Magic too, but the game refuses those. Blazing, Chilling and Crackling take the other two elements and keep the tier. Void takes any of the three elements, and nothing turns Chaos back. None takes an implicit or "all Elemental Resistances". It can't make a second modifier of a kind the item has.
+effect: Any element will do until the end, so a ring with Life (T3+) and Fire (T1) costs about 77c on the check's frozen prices, not 230c. The plan never uses one where what it picks could come out too low, or could take a wanted resistance that isn't sure to come back.
+depends_on: Fluxes
+league: core
+source: 1.0.0 patch notes and in-game item text (confirmed) for one at random and no second of a kind; "same tier" is poe2db's table and poe2wiki (corroborated); that Magic items are refused is player reports with the game's own error, June to 28 December 2026, and not in any patch note; the new number, implicits and "all Elemental Resistances" are poe2wiki and player reports from before 1.0 (corroborated); core because Fluxes also traded in the league before this one
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: use a Chilling Flux on a junk Rare whose only resistance is a middle tier of Fire, and compare the tier and the number
+watch: base_items/Blazing Flux, base_items/Chilling Flux, base_items/Crackling Flux, base_items/Void Flux
+engine: none (built into the engine, with the tiers in fluxes.json)
+
+id: necromancy-on-a-full-side
+rule: With an Omen of Sinistral or Dextral Necromancy, a bone on an item whose prefixes (or suffixes) are full takes a random modifier off that side and lands there, even if the other side has room.
+effect: One bone clears a bad side and tries for the modifier you want. Without it, boots with a crafted Life and a desecrated modifier come to 100c, not 82c, a five-modifier Diamond is 31% dearer, and most other crafts 0% to 2%. A jewel with one of a bone's modifiers can cost over twice as much: an Emerald 848c, not 370c.
+depends_on: Omen of Sinistral Necromancy or Omen of Dextral Necromancy
+league: core
+source: tested, 1 try, by the owner in game, 30 Dec 2026 (with an Omen of Dextral Necromancy, an item with 2 prefixes and 3 suffixes had a suffix swapped). The other way he says an Omen of Sinistral Necromancy always swaps a prefix "on items with full suffixes", tries not given: he'd been asked about items with all six modifiers. The game's text fits: the omen "will add only prefix modifiers" and a random one is removed when modifiers are full (both confirmed). POE2HTC and ExileDesk play it this way too
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: done. With an Omen of Dextral Necromancy active, a bone on a junk Rare with 3 suffixes and at most 2 prefixes turns a suffix into an unrevealed one and leaves the prefixes
+watch: base_items/Omen of Sinistral Necromancy, base_items/Omen of Dextral Necromancy, keywords/Abyssalify
+engine: boneOnFullSide = on
+
+id: exaltation-omens-stack
+rule: Exaltation omens work together on one orb. Greater goes with Sinistral or Dextral, and then both of its modifiers land on that side. Catalysts doing their work there is a rule of its own, catalysts-beside-another-omen.
+effect: One orb brings two modifiers on the side you need.
+depends_on: Omen of Greater Exaltation with Omen of Sinistral Exaltation or Omen of Dextral Exaltation
+league: core
+source: each omen's text says "your next Exalted Orb" and none rules another out (confirmed); that they do work together is a crafting course the owner sent, on 1.0.1, and two players on GGG's forum in 2025, one with three on one orb and both modifiers on the right side (thread 3851632) (corroborated)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: with an Omen of Greater Exaltation and one of Sinistral Exaltation both active, use an Exalted Orb on a junk Rare with two free prefixes and a free suffix; both should go and both modifiers should be prefixes
+watch: base_items/Omen of Greater Exaltation, base_items/Omen of Sinistral Exaltation, base_items/Omen of Dextral Exaltation, base_items/Omen of Catalysing Exaltation
+engine: exaltOmensStack = on
+
+id: catalysts-beside-another-omen
+rule: Catalysts still make their modifiers likelier when the orb has another omen on it besides Catalysing: Sinistral, Dextral or Greater Exaltation.
+effect: Together they save up to 16% on rings and amulets. If catalysts did nothing there, a plan that puts them together would cost up to twice what it says. How much likelier they make them there hasn't been counted. That's part of the estimate for catalysts anywhere, which answers try at 4 and at 5 times.
+depends_on: Omen of Catalysing Exaltation with Omen of Sinistral Exaltation or Omen of Dextral Exaltation or Omen of Greater Exaltation
+matters: Rings, Amulets, jewels
+league: core
+source: tested, 1 try, by the owner in game, 30 Dec 2026: a rare ring with quality from Neural Catalysts and Omens of Catalysing and Sinistral Exaltation both active, one Exalted Orb. Both omens and the quality were used up, and the new modifier was a prefix, added flat damage and not Mana. That Catalysing used up the quality says it did its work beside the other omen (inference); one ring can't show how much likelier it made Mana. A crafting course the owner sent, on 1.0.1, puts them together too (single-source). Some players on GGG's forum are said to suspect catalysts do nothing there (single-source, second hand, no count)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: done for whether they work together. For how much, count on junk rare rings with room for a prefix and a suffix and nothing about Mana on them. With 20% quality from Neural Catalysts and Omens of Catalysing and Sinistral Exaltation both active, use an Exalted Orb. Of 20 rings, about 9 with a new Mana prefix fits 4 times, and about 4 would mean they do nothing
+watch: base_items/Omen of Catalysing Exaltation, base_items/Omen of Sinistral Exaltation, base_items/Omen of Dextral Exaltation
+engine: catalystsBesideOmens = on
+
+id: catalysts-boost-one-of-two
+rule: With an Omen of Greater Exaltation, catalysts make their modifiers likelier for the first of the two it brings and not for the second.
+effect: Nobody has shown which it is, so this is the careful reading. If they boost both, a plan that uses the two together costs a few percent less.
+depends_on: Omen of Greater Exaltation with Omen of Catalysing Exaltation
+matters: Rings, Amulets, jewels
+league: core
+source: inference: the quality is used up by the first (unknown). The item texts don't say
+changed_in: before 1.0
+last_checked: 1.0.1
+status: recheck
+cheapest_test: it takes about 40 rings, so count as you craft instead. On a rare ring with a free prefix, a free suffix and nothing about Mana on it, 20% quality from Neural Catalysts and both omens active, use an Exalted Orb and note how many of the two new modifiers are about Mana. Over 40 rings about 25 means only the first is likelier, and about 36 means both
+watch: base_items/Omen of Greater Exaltation, base_items/Omen of Catalysing Exaltation
+if_wrong: cheaper
+engine: catalystsBoostBoth = off
+
+id: void-flux-hybrids
+rule: A Void Flux turns a desecrated "Fire and Chaos", "Cold and Chaos" or "Lightning and Chaos" Resistance into T1 Chaos Resistance. The number is rolled again, so a low one is as good as a high one. The result is still desecrated, so the item takes no second bone and it can't be fractured. T1 Chaos needs item level 81, so below that the planner doesn't use it.
+effect: Each lich has one of the three, always a suffix, so with his omen most bones on a ring, amulet or belt offer one. A ring with Life (T3+) and Chaos (T1) costs about 39c with its base on the check's frozen prices, not 97c, on one of 1 div, and 11c, not 23c, on one of 0.1 div. Without its base the first one is 14c, where poe-2-crafting-solver says 40c: that tool takes only one of the three offers as the lich's, and the owner's bone showed all three (lord-omen-all-three). So that gap is right.
+depends_on: Void Flux, Desecration
+matters: a wanted resistance
+league: core
+source: tested, 1 try: on 29 December 2026 the owner's Void Flux turned a desecrated 13% Lightning and Chaos (13 to 17) into 27% Chaos (24 to 27, T1), still marked Desecrated (crafts/pasted/flux-ring.txt). poe2db's table and poe2wiki say the same of all three. That the Fire and Cold ones behave alike is inference from that table
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed, the owner has tried it
+watch: base_items/Void Flux
+engine: voidOnHybrids = on
+
+id: void-flux-tiers
+rule: A Void Flux makes Chaos Resistance of a matching tier: T1 gives T1, T2 and T3 give T2, T4 and T5 give T3, T6 gives T4, T7 gives T5 and T8 gives T6.
+effect: Chaos Resistance rolls a quarter as often as each element, so this is by far the cheapest way to it. If Chaos kept the element's tier number instead, a craft for Chaos (T2+) would need T2 of an element, not T3.
+depends_on: Void Flux
+matters: a wanted resistance
+league: core
+source: poe2db's Void Flux page, "Mod Equivalencies", and poe2wiki agree on all eight tiers, read 2026-12-29, though one may have copied the other (corroborated); two player reports from before 1.0 disagree; the item text only says "equivalent" (confirmed)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: recheck
+cheapest_test: use a Void Flux on a junk Rare whose only resistance is the tier your plan would use on. T3 of an element (31 to 35%) should become T2 Chaos (20 to 23%), and T1 (41 to 45%) T1 (24 to 27%)
+watch: base_items/Void Flux
+engine: none (the tiers are in fluxes.json)
+
+id: flux-odd-resistances
+rule: A Flux can't change a fractured resistance. It can pick a crafted or desecrated one, a "Fire and Chaos" kind and a Maximum Resistance. The planner uses none beside any of these, because it can't follow what comes out, except a Void Flux on a desecrated "Fire and Chaos" kind (void-flux-hybrids).
+effect: If a crafted one can still be picked, a Greater Essence of an element is a cheap way to a wanted resistance: it gives T3, which a Void Flux should make T2 Chaos.
+depends_on: Fluxes
+matters: a wanted resistance
+league: core
+source: fractured is 0.5.1 Hotfix 8 (confirmed), and that it then picks another is inference; Maximum Resistance and the hybrids are poe2db and poe2wiki (corroborated); a crafted one is one player's screenshots from June 2026, before 1.0 (single-source); a desecrated one of a single element is inference from the hybrids, most of which are desecrated
+changed_in: 0.5.1
+last_checked: 1.0.1
+status: current
+cheapest_test: use a Greater Essence that gives Cold Resistance on a junk Magic item with no other resistance, which makes it Rare, then a Blazing Flux; it turns to Fire or the Flux is refused. For desecrated, use one on a junk Rare that has a desecrated "Cold and Chaos" kind
+watch: base_items/Blazing Flux
+engine: none (built into the engine)
+
+id: mark-min-level
+rule: Greater Forgemarks (Incurable Hide) reveal a modifier of level 35 or higher, Perfect ones (Undying Hide) level 50 or higher.
+effect: Dearer Hides, Iron and Gold cut the low tiers out of the reveal. minimum-level-keeps-top-tier applies to them too.
+depends_on: Forgemarks
+league: Conquerors of Wraeclast
+source: in-game keyword text (confirmed)
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed, the game states it
+watch: keywords/Forgemark, base_items/Incurable Hide
+engine: none (built into the engine)
+
+id: mark-keeps-side
+rule: A Forgemark reveals a modifier on the side it was put on: a marked suffix comes back as a suffix, a marked prefix as a prefix.
+effect: A Hide on a dead suffix can't bring a wanted prefix. Until 29 December 2026 the engine let it land on either side.
+depends_on: Forgemarks
+league: Conquerors of Wraeclast
+source: the owner's experience with marks and Bloodvials, the game data (a closed mark is a prefix or a suffix of its own) and Craft of Exile's beta (corroborated). The in-game text says nothing about it
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: put a basic Hide on a suffix of a junk Rare of item level 64 or lower with a free prefix slot, and reforge; the new one is always a suffix
+watch: keywords/Forgemark, mods/Reforged*
+engine: marksKeepSide = on
+
+id: mark-waits
+rule: A Forgemark can stay closed while you craft on, and keeps its slot. Until it's opened a Chaos Orb or an Orb of Annulment can take it off like any other modifier. A Fracturing Orb still works, counts closed marks towards its four and can pick one. One reforge opens them all.
+effect: Two dead modifiers can wait as closed marks while the last slot is worked on. A reforge straight away fractures them, and rules out any more Hides and the Fracturing Orb. Projectile gloves with four wanted modifiers got 31% cheaper, or 22% if closed marks don't count towards the orb's four. Of 17 made-up crafts, 3 got 4 to 27% cheaper and the rest 2% at most. Of 15 half-made items, 5 got 1 to 37% cheaper. None got dearer. No plan uses anything else that could take a closed mark off (a bone on a full side, an Alloy, a Perfect Essence), so where one would help, the real cost is a little lower. Nor does one use an Essence of the Breach, a Contempt, a Bloodvial or an Aldur rune while a mark waits.
+depends_on: Forgemarks, Fracturing Orb, Chaos Orb, Orb of Annulment
+league: Conquerors of Wraeclast
+source: the owner's experience, no count given (29 December 2026), and three videos by one streamer since 1.0 that use a Fracturing Orb with two closed (corroborated). That the orb counts closed marks towards its four and can pick one is from those videos alone (single-source). That a Chaos Orb takes one off is the owner's experience. That an Annulment does too, and that each is as likely to go as a modifier, is inference
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: put a basic Hide on a junk Rare with exactly 4 modifiers, don't reforge, and hold a Fracturing Orb over it: the game should let you use it. Then use an Orb of Annulment until the mark goes
+watch: keywords/Forgemark, base_items/Incurable Hide, base_items/Fracturing Orb
+engine: marksWait = on
+
+id: mark-frees
+rule: A closed Forgemark frees what it replaced: its family can roll again, another bone works if it was the desecrated modifier, and another essence if it was the crafted one.
+effect: Not counted on: a plan only leaves a mark closed on plain junk. Counting on it would save about 1% at most on the gloves and on 17 made-up crafts.
+depends_on: Forgemarks, Desecration
+league: Conquerors of Wraeclast
+source: inference, from the mark sitting "in place of" the modifier. POE2HTC's notes describe a video where a Perfect Essence is used with two closed (single-source)
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: recheck
+if_wrong: cheaper
+cheapest_test: on a junk Rare with a desecrated modifier and nothing fractured, put a Hide, Iron or Gold on the desecrated one, don't reforge, and use a bone
+watch: keywords/Forgemark
+engine: marksFree = off
+
+id: greater-transmute-level
+rule: A Greater Orb of Transmutation or Augmentation adds a modifier of level 44 or higher, a Perfect one level 70 or higher.
+effect: The engine had 55 for the Greater ones, from one player's word in September 2026. At 44 more low tiers can land, so a white base is harder to start. The reference crafts came out up to 16% dearer, most of them under 3%. One came out half a percent cheaper: boots that want Life T5 or better, whose lowest wanted tiers are level 33 to 54, so more of them can land at 44 too.
+depends_on: Greater Orb of Transmutation or Greater Orb of Augmentation
+league: core
+source: poe2db's page for each (read 29 December 2026) and Craft of Exile's beta agree (corroborated). The item text in the game data leaves the number out
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: hover a Greater Orb of Transmutation; it should say Minimum Modifier Level: 44
+watch: base_items/Greater Orb of Transmutation, base_items/Greater Orb of Augmentation
+engine: none (built into the engine)
+
+id: minimum-level-keeps-top-tier
+rule: Greater and Perfect currency adds modifiers at or above its minimum level, except that a modifier type with no tier that high can still roll its highest tier.
+effect: A Perfect Augmentation is about 1 in 6 for 35% movement speed on boots with a free prefix, not 1 in 2. poe-2-crafting-solver had this wrong.
+depends_on: Greater Orb of Transmutation or Perfect Orb of Transmutation or Greater Orb of Augmentation or Perfect Orb of Augmentation or Greater Regal Orb or Perfect Regal Orb or Greater Exalted Orb or Perfect Exalted Orb or Greater Chaos Orb or Perfect Chaos Orb or Forgemarks or Ancient Jawbone or Ancient Rib or Ancient Collarbone
+league: core
+source: in-game keyword text (confirmed)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed, the game states it
+watch: keywords/BetterCurrencyMinimumLevel
+engine: none (built into the engine)
+
+id: jewels-have-one-tier
+rule: A rare Ruby, Emerald, Sapphire or Diamond holds 2 prefixes and 2 suffixes. Every modifier they roll has one tier, with no minimum level.
+effect: Greater and Perfect orbs do nothing extra for a jewel, and nor does its item level. A Diamond rolls what the other three do, so anything you want is only 30% to 50% as likely on it.
+depends_on: Basic orbs, Chaos Orbs
+league: core
+source: the room is what Path of Building and Craft of Exile both take (corroborated; a Diamond is Path of Building alone, because Craft of Exile has none). The game's own text only says a Rare item holds 3 and 3, with nothing about jewels. Tiers and levels are from the game data (RePoE, 1.0.1.2.2)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: use an Exalted Orb on a junk rare jewel with 2 prefixes and 2 suffixes; it should refuse
+watch: keywords/BasicJewel, mods/Jewel*, mods/AbyssModJewel*
+engine: none (built into build/jewels.mjs)
+
+id: contempt-changes-the-limit
+rule: Potent Liquid Contempt gives "+1 Suffix Modifier allowed" as a prefix or "+1 Prefix Modifier allowed" as a suffix, each half the time, and it lands crafted and fractured, for good. It takes a slot itself, so two and two becomes three and one. No emotion can follow it, and neither can a Raw Bloodstone or a Fracturing Orb: both refuse a fractured item.
+effect: It's the only way to three wanted modifiers on one side, with one at most on the other. The wrong pick ends the jewel, because nothing takes it off. It's also used for two on one side and nothing else, where it's up to 20% cheaper. Nowhere else, because it hardly saves anything there. When its own side has room, nobody knows which modifier it takes, so it's only used where nothing wanted could go. Every answer that uses one tries the right pick a quarter and three quarters of the time.
+depends_on: Potent Liquid Contempt
+matters: jewels
+league: core
+source: in-game item, Crafted and Forgemark text (confirmed). Half the time each is what streamers usually say, as the owner reports it, and what one tool's owner estimates (corroborated). 18 uses counted in three creators' videos and that owner's notes, all before 1.0, gave "+1 Prefix" 10 times and "+1 Suffix" 8, which fits a "+1 Prefix" anywhere from about 31% to 78% of the time
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: whenever you use a Potent Liquid Contempt, note which of the two it gave
+watch: base_items/Potent Liquid Contempt, base_items/Fracturing Orb, keywords/Forgemark, keywords/Crafted, mods/CraftedJewel*
+engine: none (built into read.mjs and the engine)
+
+id: contempt-then-orbs
+rule: Chaos, Exalted and Annulment Orbs, Preserved Craniums and catalysts still work on a jewel after a Potent Liquid Contempt, and the third slot it makes can be filled.
+effect: Every plan with a Contempt stands on this. If one of them doesn't work, those costs are too low.
+depends_on: Potent Liquid Contempt
+matters: jewels
+league: core
+source: inference: none of them adds a fractured modifier, and no item text of theirs refuses a fractured item. That text can be short, though: the Contempt's own doesn't say it's refused on one, and it is. Not seen used since 1.0
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: recheck
+cheapest_test: use a Potent Liquid Contempt on a junk rare jewel with two prefixes and two suffixes, then an Exalted Orb. It should add a third on the side the Contempt names. Then try an Orb of Annulment
+watch: base_items/Potent Liquid Contempt, base_items/Exalted Orb, base_items/Orb of Annulment, base_items/Chaos Orb, base_items/Preserved Cranium
+engine: none (built into the engine)
+
+id: contempt-on-a-fractured-jewel
+rule: The game refuses a Potent Liquid Contempt on a jewel that already has a fractured modifier.
+effect: You can't fracture one of three wanted modifiers and make room for the third afterwards. That would have been 2 to 3 times cheaper, so three on one side is rolled around the Contempt instead.
+depends_on: Potent Liquid Contempt, Raw Bloodstone, Fracturing Orb
+matters: three on one side
+league: core
+source: tested, 1 try, by the owner in game, 29 Dec 2026: refused. Its item text doesn't say so. Before 1.0 it worked, when its own modifier wasn't fractured (one tool owner's notes, one creator's video and one Time-Lost player)
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed, the owner has tried it
+watch: base_items/Potent Liquid Contempt
+engine: none (built into the engine)
+
+id: emotion-is-like-an-alloy
+rule: A Liquid Emotion takes a random modifier off a rare basic jewel and puts its own on, as a crafted modifier. A jewel holds one crafted modifier. The Crystallisation omens name an Alloy and a Perfect or Corrupted Essence, not an emotion, so they aren't used with one.
+effect: It lands one modifier for certain, but only takes the modifier you'd choose when its own side is full, because there's nowhere else for the new one to go. Choosing the side with an omen would make some four-modifier jewels cheaper.
+depends_on: Liquid Envy or Diluted Liquid Ire or Diluted Liquid Guilt or Diluted Liquid Greed or Liquid Paranoia or Liquid Disgust or Liquid Despair or Concentrated Liquid Fear or Concentrated Liquid Suffering or Concentrated Liquid Isolation or Potent Liquid Melancholy, Crystallisation omens
+league: core
+source: in-game item text (confirmed); which emotion gives what is from two sources that agree on all 50, which are all used here (build/emotions.json); that a full side decides is tested by the owner, number of tries not given: a Liquid Envy took a prefix every time on his Sapphires, which he was asked to have 2 prefixes and 2 suffixes on. Where it takes from when its side has room is unsettled, and counted as any modifier on the jewel, equally likely. In players' reports from before 1.0 a Contempt took its own side 4 times out of 4, and the game refused a Ferocity on a jewel with 3 prefixes and no suffix, but a Perfect Essence for a suffix took a prefix with a suffix slot free; that the omens don't work is inference from their text, and that text has been short before: the 1.0.0 notes added Alloys to it as "purely a descriptive change"
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: recheck
+cheapest_test: use a Liquid Envy on junk rare Sapphires with 1 prefix and 2 suffixes. If a suffix goes even once, it can take any modifier. If the prefix goes 3 times running, it only takes its own side. Have an Omen of Sinistral Crystallisation active for the last one; it's used up or it stays
+watch: base_items/Liquid Envy, base_items/Omen of Sinistral Crystallisation, base_items/Omen of Dextral Crystallisation
+engine: none (built into read.mjs and the engine)
+
+id: ferocity-picks-a-side
+rule: Potent Liquid Ferocity puts one of two crafted modifiers on a rare jewel: "increased Effect of Prefixes", a suffix, or "increased Effect of Suffixes", a prefix. Whichever it picks takes a random modifier off its own side when that's full. It's refused on a jewel that already has a crafted modifier.
+effect: Each pick is counted as half the time, and every answer that uses one tries a quarter and three quarters too. It's only used where both sides are full, or where nothing wanted could go. With a side that's all fractured it isn't used: that's untested. On a side with no room at all it gave the other one every time, about 10 times in players' videos from before 1.0.
+depends_on: Potent Liquid Ferocity
+matters: jewels
+league: core
+source: in-game item text (confirmed); half the time each is inference from Potent Liquid Contempt, whose text works the same way; that a full side loses its own modifier is from the owner's Liquid Envy test and one tool owner's 6 Contempts out of 6 (corroborated); one crafted modifier an item is in-game keyword text (confirmed)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: recheck
+cheapest_test: use Potent Liquid Contempts, which probably pick the same way and cost far less, on junk rare jewels with 2 prefixes, 2 suffixes and nothing fractured, a new jewel each time. Stop once both results have come up, or at 6 the same. A fractured jewel can't be tested that way, because it refuses a Contempt
+watch: base_items/Potent Liquid Ferocity, mods/CraftedJewel*
+engine: none (built into the engine)
+
+id: lord-omens-skip-jewels
+rule: The Omens of the Blackblooded, Liege and Sovereign say "Weapon or Jewellery", so they don't work on a jewel. The Necromancy omens, Light and Abyssal Echoes name no kind of item, so they do. The Preserved Cranium has no highest item level that I can find.
+effect: You can choose the side a desecrated modifier lands on, but not whose it is. A wanted desecrated suffix is 1 of 3, a prefix 1 of 27.
+depends_on: Preserved Cranium, Omen of the Blackblooded, Omen of the Liege, Omen of the Sovereign
+league: core
+source: in-game item text (confirmed), and none of the jewels' desecrated modifiers belongs to a lord in the game data (RePoE, 1.0.1.2.2); poe2db gives a Gnawed Rib a highest item level of 64 and a Preserved Cranium none (single-source)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: with an Omen of the Liege active, use a Preserved Cranium on a junk rare jewel; the omen is used up or it stays
+watch: base_items/Preserved Cranium, base_items/Omen of the Liege, base_items/Omen of Sinistral Necromancy
+engine: none (built into the engine)
+
+id: lord-omens-on-belts
+rule: The Omens of the Blackblooded, Liege and Sovereign say "Weapon or Jewellery", and the game's text calls only amulets and rings Jewellery. The engine uses them on belts too.
+effect: If they don't work on a belt, a belt that wants a desecrated modifier costs more than the answer says.
+depends_on: Omen of the Blackblooded or Omen of the Liege or Omen of the Sovereign, Desecration
+matters: Belts
+league: core
+source: in-game item and keyword text (confirmed); that belts count is POE2HTC's and poe2wiki's (corroborated), and all 21 desecrated modifiers a belt can get belong to a lord
+changed_in: before 1.0
+last_checked: 1.0.1
+status: recheck
+cheapest_test: with an Omen of the Liege active, use a Preserved Collarbone on a junk rare belt; the omen is used up or it stays
+watch: base_items/Omen of the Liege, keywords/Jewellery
+engine: none (built into the engine)
+
+id: lord-omen-all-three
+rule: With an Omen of the Blackblooded, Liege or Sovereign, all three of a bone's offers are that lich's modifiers, where he has three that fit. They're for the side the bone landed on, and none comes twice. If none of his fits, because of the side or because its family is on the item already, the omen is used up for nothing.
+effect: Where three or fewer of his fit the side the bone lands on, the one you want is always among the offers. Where fewer than three do, nobody has said what the rest are. The planner has the bone offer only his, so it counts on nothing else from it. That's common on Quivers, maces, Quarterstaves, staves and wands, and only matters for a craft that also wants an ordinary modifier from that bone. Life (T4) and increased Defences on an amulet costs about 12c on the check's frozen prices. Until 29 December 2026 the planner said 22c, because it drew the three from both sides at once and could draw one twice.
+depends_on: Omen of the Blackblooded or Omen of the Liege or Omen of the Sovereign, Desecration
+matters: weapons, Quivers, Rings, Amulets, Belts
+league: core
+source: tested, 1 try, by the owner in game, 29 Dec 2026: an Omen of the Liege on a rare of item level 78 showed three different suffixes, +11 to Strength and Intelligence, +16% to Fire and Chaos Resistances and 9% increased Skill Effect Duration, all Amanamu's. If only one were guaranteed, that would happen about once in 2,400 bones on a ring, by the odds without an omen (inference). poe2wiki's tests in 0.3.0c agree: it "will always reveal options" of his, and is used up where none fits (corroborated). Against it, players on GGG's forum (https://www.pathofexile.com/forum/view-thread/3849983, September to December 2025, before 1.0) used one with an Omen of Sinistral Necromancy and were shown modifiers that weren't his. Unexplained. One listed the item, a wand with increased Spell Damage: that keeps out two of Amanamu's three prefixes, and the third should have been there
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: for what the other offers are when he has too few, use a Preserved Jawbone with an Omen of the Liege active on a junk rare One Hand Mace of item level 65 or higher. Amanamu has one prefix and one suffix for it
+watch: base_items/Omen of the Blackblooded, base_items/Omen of the Liege, base_items/Omen of the Sovereign, base_items/Preserved Collarbone
+engine: none (built into the engine)
+
+id: refined-catalysts-boost-jewels
+rule: The Omen of Catalysing Exaltation names no kind of item, so it works with a jewel's Refined Catalysts as it does with a ring's.
+effect: With 20% quality, modifiers with the catalyst's tag count as 4 times as likely on that Exalt, and the answer tries 5 too.
+depends_on: Omen of Catalysing Exaltation, Catalysts
+league: core
+source: in-game item text (confirmed); 4 times is one player's count on rings and 5 is what Craft of Exile is said to use; that a jewel takes as many catalysts to reach 20%, and gains as much, is inference
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: put Refined Catalysts on a junk rare jewel with a free slot, up to 20%, then use the omen and an Exalted Orb; the quality goes, and count how many it took
+watch: base_items/Omen of Catalysing Exaltation, base_items/Refined Flesh Catalyst
+engine: none (built into the engine)
+
+id: sanctify-multiplies-what-is-there
+rule: An Omen of Sanctification and a Divine Orb multiply each modifier on a Rare item by its own 78% to 122%, once. It starts from the number that's there, so a low roll is worth a Divine Orb first. The result is rounded, and then the item's quality goes on, rounded down.
+effect: The only way past the top of a modifier's range on an item that isn't corrupted. A +3 at 50% quality comes out as +3, +4 or +6, never +5.
+depends_on: Omen of Sanctification, Divine Orb
+matters: levels
+league: core
+source: the 78% to 122% is in-game keyword text and 1.0.0 patch notes (confirmed). That it starts from what's there is GGG's 0.5.0 notes, as a player quotes them on GGG's forum (corroborated, with poe2wiki.net). That quality goes on after is exiledesk.com, whose owner found a +6 at 50% on trade and no +5, and poe2wiki.net (corroborated). That every 1% is as likely as the next is inference
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed, unless a result falls outside what sanctify.mjs lists
+watch: keywords/Sanctified, base_items/Omen of Sanctification, base_items/Divine Orb
+engine: sanctifyFrom = 78, sanctifyTo = 122
+
+id: sanctify-rounds-to-the-nearest
+rule: Sanctifying is taken to round to the nearest whole number, with a half going up.
+effect: A +3 becomes +4 in 6 of the 45 steps. If it always rounds up, it's 22 of 45, a +1 can become +2, and nothing at 4 or less ever drops. Every answer gives both.
+depends_on: Omen of Sanctification
+matters: levels
+league: core
+source: poe2wiki.net's page on the omen, last edited after 1.0, and two calculators say to the nearest (corroborated). The same wiki's page on Sanctified says up, from 0.5.1. Nobody shows a count
+changed_in: before 1.0
+last_checked: 1.0.1
+status: recheck
+cheapest_test: search trade for a Sanctified quiver with +2 to Level of all Projectile Skills. A quiver's stops at +1, so if there is even one, it rounds up. None proves little. Not in a permanent league, where old +2 quivers could exist. Then sanctify a junk rare whose modifiers say 1 or 2: to the nearest, those can't move
+watch: keywords/Sanctified
+engine: sanctifyRoundsUp = off
+
+id: sanctify-leaves-fractured-alone
+rule: Sanctifying doesn't change a fractured modifier. The item's quality still counts on it.
+effect: Fracturing the levels keeps them safe and stops them going up.
+depends_on: Omen of Sanctification, Fracturing Orb
+matters: levels
+league: core
+source: in-game keyword text says a fractured modifier "cannot be removed or altered" (confirmed), and the owner says so of sanctifying (29 Dec 2026, number of tries not given)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed
+watch: keywords/Fracture, keywords/Sanctified
+engine: none (built into sanctify.mjs)
+
+id: vaal-orb-four-ways
+rule: A Vaal Orb on a rare item or jewel corrupts it, and does one of four things, each as likely: nothing more, a corrupted enchantment, one to three modifiers rerolled like a Chaos Orb used that many times, or something past the limit. That last one is a rune socket more on armour, shields, foci and martial weapons, quality up to 23% on wands and staves, and one modifier added or removed on jewels. Rings, amulets and belts can't have a socket, and what they get there instead isn't known.
+effect: A finished item with a lot on it keeps all of that three times in four on armour and weapons, on jewels two or three times in four, and on the rest 67% to 75%. The less he wants on it, the better. How many it rerolls isn't known, so an answer gives one, two and three as each as likely, and what always one and always three would make of it. On rings, amulets and belts that last quarter does nothing, or the other three share it: which isn't known, so an answer gives both ends. No source names quivers and sceptres, and they're counted the same way, since a socket or quality would take nothing off either. How often a jewel gains one rather than loses one isn't known.
+depends_on: Vaal Orb
+league: core
+source: the four and their quarters from Mobalytics (16 January 2025), and the owner gave the same four and quarters for gear on 30 December 2026 (corroborated). Maxroll has the four without chances (last updated 16 December 2026, after 1.0), so for jewels the quarters are Mobalytics' alone (single-source). That rings, amulets and belts can't get a socket and have only an enchantment to win is Maxroll's too (single-source). No post from 0.2.0 to 0.5.0 nor any for 1.0 was found to change it, and the small patches in between weren't read. That one, two and three rerolls are as likely as each other is inference
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: Vaal junk rares with six modifiers, copied before and after, and count how many changed on those that didn't get an enchantment or a socket
+watch: base_items/Vaal Orb
+engine: vaalNothing = 25, vaalEnchants = 25, vaalRerolls = 25, vaalPast = 25, vaalMostRerolls = 3
+
+id: vaal-leaves-fractured-alone
+rule: A Vaal Orb never changes a fractured modifier.
+effect: Where it rerolls one to three modifiers, a fractured one stays, so a finished item with its dearest modifier fractured has less to lose.
+depends_on: Vaal Orb, Fracturing Orb
+league: core
+source: in-game keyword text says a fractured modifier "cannot be removed or altered" (confirmed), and the owner says so of Vaal Orbs, from play (31 December 2026, no tries given)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed
+watch: keywords/Fracture, base_items/Vaal Orb
+engine: none (the engine's own Chaos Orb never takes a fractured one)
+
+id: infusers-corrupt-more-each-time
+rule: A Vaal Infuser adds 1% quality, or 2% about one time in six, up to 10% past the item's own maximum. Then it can corrupt the item: 5% for each 1% it was already past.
+effect: From the maximum to 10% past it works about 1 time in 10, and to 5% past it about 6 in 10. A corrupted item can't be sanctified.
+depends_on: Vaal Catalysing Infuser
+matters: levels
+league: core
+source: one player's 1,734 uses on 314 weapons and pieces of armour in 0.4, as poe2wiki.net sums them up (single-source). About 11% got to 10% past, and 5.5 uses an item: this rule gives 10% and 5.7. Nobody has counted amulets, or anything since. That a Divine Orb can't be used on a corrupted item is poe2wiki.net (single-source)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: recheck
+cheapest_test: note how far each one gets before it corrupts, whenever you use infusers
+watch: base_items/Vaal Catalysing Infuser
+engine: infuserCorrupts = 5, infuserTwos = 17
+
+id: quality-stops-at-fifty
+rule: Catalysts fill an item to 20%, plus any "+20% to Maximum Quality" on it. A Vaal Infuser goes up to 10% past that. Nothing gets the item itself past 50%.
+effect: 50% takes an Essence of the Breach or a Breach Ring, and then infusers. A Breach Ring with the Essence on gets there with catalysts alone. An amulet with a fractured modifier stops at 30%, unless the Essence works on it (breach-essence-on-a-fractured-item).
+depends_on: Vaal Catalysing Infuser, Essence of the Breach
+matters: levels
+league: core
+source: 1.0.0 patch notes for the 50%, and in-game keyword and item text for the rest (confirmed)
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed
+watch: keywords/MaximumQuality, keywords/Quality, base_items/Vaal Catalysing Infuser, base_items/Essence of the Breach
+engine: qualityUsual = 20, qualityCap = 50, breachQuality = 20, infuserPast = 10
+
+id: uneven-bases
+rule: Thirteen amulets and rings hold another number of modifiers than 3 prefixes and 3 suffixes, by their own implicit. Prefixes and suffixes: Penumbra +2 and -2, Dusk +1 and -1, Gloam -1 and +1, Tenebrous -2 and +2, each as an amulet and a ring. Distorted and Portent Amulets: one suffix fewer. Lament and Twisted Amulets: one prefix fewer. Absent Amulet: one of each fewer. It counts from what the rarity allows, so on a magic one too.
+effect: They're planned with their own room. Life and Fire Resistance T3 cost 30c on a Dusk Ring against 19c on a plain one, because it has one suffix fewer for the resistance to land in.
+depends_on: Basic orbs
+matters: Rings, Amulets
+league: core
+source: the implicits and the keyword text in the game data, RePoE export of client 1.0.1.2.3 (confirmed)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed
+watch: keywords/AllowedModCountChange
+engine: none (built into the engine, by the implicits in its own data)

@@ -1,0 +1,353 @@
+diff --git a/packages/optimizer/src/essenceTwins.ts b/packages/optimizer/src/essenceTwins.ts
+index b6690ace..1e96b541 100644
+--- a/packages/optimizer/src/essenceTwins.ts
++++ b/packages/optimizer/src/essenceTwins.ts
+@@ -165,7 +165,7 @@ export function positionsWithoutTwins(
+ ): number {
+   const named = targets.map((_, i) => i).filter((i) => targets[i]!.essenceTwin !== true);
+   return resolveSiblings(
+-    data, pools, mergeSlots(named.map((i) => cands[i]!), slotIndexGroups(named.map((i) => targets[i]!))).targets, desecratable, [], [], false, false,
++    data, pools, mergeSlots(named.map((i) => cands[i]!), slotIndexGroups(named.map((i) => targets[i]!))).targets, desecratable, [], [], false,
+   ).list.length;
+ }
+ 
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index 54bd1860..5d43e4bc 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -17,7 +17,7 @@ import {
+ import type { CurrencyPolicy, Prices } from './cost.ts';
+ import { alchemyOutcomes } from './markovAlchemy.ts';
+ import type { BoneDraw, Hands } from './markovBone.ts';
+-import { createBone, sameHands } from './markovBone.ts';
++import { createBone, dealtOntoOneOf, sameHands } from './markovBone.ts';
+ import { createJunk } from './markovJunk.ts';
+ import type { Siblings } from './markovSiblings.ts';
+ import { ECHOES_OMEN, RULES, cheapestEssenceLevel, essenceLevelOf, markFloorAt, stepIsPriced } from './cost.ts';
+@@ -415,30 +415,49 @@ export function createActionSpace(params: ActionSpaceParams): {
+    * A bone on a FULL side REPLACES (the maintainer's ruling, 2026-12-21; plan.ts's desecrate `remove`): with
+    * a Necromancy omen and that side full, or with none and the whole item full, it first removes a mod there
+    * uniformly among the non-fractured, then draws onto what is left. The three offers are drawn AFTER the
+-   * removal, from that one item, so an offer is one deal only when the removal has one
+-   * outcome — so the replace is offered only then (a pruning: on the loop it is always so, two of three
+-   * prefixes fractured). Where the draw has room it is the plain draw, unchanged.
++   * removal, from that one item. Not offered where the removal could take something wanted and could take
++   * something else (a pruning): the player would throw the offers back by another line for each. Where the
++   * draw has room it is the plain draw, unchanged.
+    */
+-  const replacing = <T,>(s: McState, constrainTo: 'prefix' | 'suffix' | undefined, draw: (mid: McState) => T): T | undefined => {
++  const obstacleBits = list.reduce((m, t, i) => (t.obstacle ? m | bit(i) : m), 0);
++  const wantedFamilies = new Set(list.flatMap((t) => (t.obstacle ? [] : t.mods.flatMap(({ mod }) => familiesOf(mod)))));
++  /** Unwanted modifiers with a place of their own that keep a wanted one off. */
++  const blockers = list.reduce((m, t, i) => (t.obstacle && t.mods.some(({ mod }) => familiesOf(mod).some((f) => wantedFamilies.has(f))) ? m | bit(i) : m), 0);
++  const overRemovals = (removals: Dist, draw: (mid: McState) => BoneDraw | undefined): BoneDraw | undefined => {
++    const draws: [BoneDraw, number][] = [];
++    const wanted = (m: McState): number => m.present & ~obstacleBits;
++    const mids = [...removals.keys()].map(decodeState);
++    if (mids.some((m) => wanted(m) !== wanted(mids[0]!))) return undefined;
++    for (const [key, p] of removals) {
++      const got = draw(decodeState(key));
++      if (got === undefined) return undefined;
++      draws.push([got, p]);
++    }
++    if (draws.length === 0) return undefined;
++    const inTheWay = (m: McState): string => `${m.blocked}|${m.present & blockers}`;
++    return { ...dealtOntoOneOf(draws), apart: mids.some((m) => inTheWay(m) !== inTheWay(mids[0]!)) };
++  };
++  const replacing = (s: McState, constrainTo: 'prefix' | 'suffix' | undefined, draw: (mid: McState) => BoneDraw | undefined): BoneDraw | undefined => {
+     if (!desecratable || hasDesecrated(s)) return undefined;
+     const full = constrainTo === 'prefix' ? !prefixOpenIn(s)
+       : constrainTo === 'suffix' ? !suffixOpenIn(s) : !prefixOpenIn(s) && !suffixOpenIn(s);
+     if (!full) return draw(s);
+     if (params.fullSideRules === false) return undefined;
+-    const removals = removeOutcomes(s, constrainTo);
+-    if (removals.size !== 1) return undefined;
+-    const [midKey] = [...removals.keys()];
+-    return draw(decodeState(midKey!));
++    return overRemovals(removeOutcomes(s, constrainTo), draw);
+   };
+   const desecrateOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix', floor = 0, boss?: DesecrationBossOmen): BoneDraw | undefined =>
+     replacing(s, constrainTo, (mid) => desecrateDraw(mid, constrainTo, floor, boss));
+ 
++  /** Positions holding a crafted mod, of the `limits.crafted` an item may carry. */
++  const craftedPositions = list.reduce((m, t, i) => (isEssenceMod(representative(t)) ? m | bit(i) : m), 0);
++  const craftedRoom = (s: McState): boolean => popcount(s.present & craftedPositions) < (limits.crafted ?? 1);
++
+   // ── The remover (the essence-cycle loop's Alloy) ─────────────────────────────────────────────────
+   // On a FULL side whose one removable mod is the item's desecrated mod, a Perfect Essence or Alloy adding
+   // to that side removes it for certain (the full-side rule) and lands its own mod there as junk — an Omen
+   // of Light's work for a few exalts. Offered only on the side with the most fractured slots, so a craft
+   // never holds two crafted mods (one crafted at a time — the game's rule): `resolveProblem` builds it only
+-  // where no target and nothing held is crafted.
++  // where nothing else lands one on a Rare, and one the item holds already refuses it (`craftedRoom`).
+   const removerSide = ((): 'prefix' | 'suffix' | undefined => {
+     const r = params.remover;
+     if (!r || params.fullSideRules === false) return undefined;
+@@ -450,6 +469,13 @@ export function createActionSpace(params: ActionSpaceParams): {
+     const sd = lp > ls ? 'prefix' : ls > lp ? 'suffix' : undefined;
+     return sd !== undefined && r.mods[sd] !== undefined ? sd : undefined;
+   })();
++  /**
++   * Whether the junk on this side could be what the remover left: the side is full and that's the one thing there to come off, as it
++   * was when the Alloy landed. What's fractured beside it never leaves, so an Alloy's mod is never found any other way.
++   */
++  const mayHoldAlloys = (s: McState, sd: 'prefix' | 'suffix'): boolean => params.remover?.mods[sd] !== undefined && params.fullSideRules !== false
++    && (sd === 'prefix' ? s.jp === 1 && !prefixOpenIn(s) : s.js === 1 && !suffixOpenIn(s))
++    && !list.some((t, i) => t.type === sd && (has(s.blocked, i) || (has(s.present, i) && !t.fractured)));
+   const removerOutcomes = (s: McState, sd: 'prefix' | 'suffix'): Dist => {
+     const out: Dist = new Map();
+     if (s.rarity !== 'rare' || !hasDesecrated(s)) return out;
+@@ -458,8 +484,10 @@ export function createActionSpace(params: ActionSpaceParams): {
+     if (removals.size !== 1) return out;
+     const mid = decodeState([...removals.keys()][0]!);
+     if (hasDesecrated(mid)) return out; // the one removable mod was not the desecrated one
+-    addTo(out, encodeState(mid.present, mid.blocked, mid.jp + (sd === 'prefix' ? 1 : 0), mid.js + (sd === 'suffix' ? 1 : 0),
+-      FLAG_NONE, s.rarity), 1);
++    if (!craftedRoom(mid)) return out;
++    const own = list.findIndex((t) => t.obstacle === true && representative(t).id === params.remover?.mods[sd]); // the one the item started with
++    addTo(out, own >= 0 ? encodeState(mid.present | bit(own), mid.blocked, mid.jp, mid.js, FLAG_NONE, s.rarity)
++      : encodeState(mid.present, mid.blocked, mid.jp + (sd === 'prefix' ? 1 : 0), mid.js + (sd === 'suffix' ? 1 : 0), FLAG_NONE, s.rarity), 1);
+     return out;
+   };
+ 
+@@ -467,15 +495,14 @@ export function createActionSpace(params: ActionSpaceParams): {
+   // An Essence of the Abyss takes one mod off and puts the Mark on, a prefix or a suffix; the bone after it takes the Mark
+   // off and offers three on that side, low ones left out (bone.ts). Two moves, because what the essence took is seen before
+   // the bone is spent. From a marked item only the bone, or starting over, is offered: nobody pays for a Mark to craft around it.
+-  const craftedOn = (s: McState): boolean => popcount(s.present & craftedPositions) >= (limits.crafted ?? 1)
+-    // Junk that may be the remover's Alloy: the counts do not say, and an item holds one crafted mod.
+-    || (removerSide === 'prefix' ? s.jp : removerSide === 'suffix' ? s.js : 0) > 0;
++  /** Whether an Alloy's mod may still be on `mid`, which is `s` with one mod off: the counts do not say, and an item holds one crafted mod. */
++  const alloyLeft = (s: McState, mid: McState): boolean => (mayHoldAlloys(s, 'prefix') && mid.jp === s.jp) || (mayHoldAlloys(s, 'suffix') && mid.js === s.js);
+   const markOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix'): Dist => {
+     const out: Dist = new Map();
+     for (const [key, p] of removeOutcomes(s, constrainTo)) {
+       const mid = decodeState(key);
+       // Worth nothing where the bone could not follow: one it placed is still on the item.
+-      if (hasDesecrated(mid) || craftedOn(mid)) return new Map();
++      if (hasDesecrated(mid) || !craftedRoom(mid) || alloyLeft(s, mid)) return new Map();
+       const open = (['prefix', 'suffix'] as const).filter((sd) => (sd === 'prefix' ? prefixOpenIn(mid) : suffixOpenIn(mid)));
+       for (const sd of open) { // either side with room, taken as even
+         addTo(out, encodeState(mid.present, mid.blocked, mid.jp + (sd === 'prefix' ? 1 : 0), mid.js + (sd === 'suffix' ? 1 : 0),
+@@ -499,8 +526,6 @@ export function createActionSpace(params: ActionSpaceParams): {
+   // help, so every branch is legal; when it IS full the add depends on the removal landing on that same
+   // side, which is guaranteed only under a matching Crystallisation omen. Rather than invent what the
+   // game does in the ambiguous case, the action simply isn't offered there.
+-  /** Positions holding a crafted mod, of the `limits.crafted` an item may carry. */
+-  const craftedPositions = list.reduce((m, t, i) => (isEssenceMod(representative(t)) ? m | bit(i) : m), 0);
+   /** The other mods the Essence behind position `i` can give, where they are positions (`essenceRivals`). */
+   const rivalsAt = (i: number): number[] => {
+     const ids = new Set(essenceRivals(data, pools.essence, representative(list[i]!)).map((m) => m.id));
+@@ -554,7 +579,7 @@ export function createActionSpace(params: ActionSpaceParams): {
+     // It lands a crafted mod, and the item holds `limits.crafted` of them (plan.ts). Offered only where every
+     // removal leaves room for it, so with one crafted mod allowed a wrong attribute has to come off first.
+     const mids = [...removals].map(([k, p]) => ({ mid: decodeState(k), p }));
+-    if (mids.some(({ mid }) => popcount(mid.present & craftedPositions) >= (limits.crafted ?? 1))) return new Map();
++    if (!mids.every(({ mid }) => craftedRoom(mid))) return new Map();
+     // The essence's own mod is never flagged; the removal half may well have cleared a flag, which
+     // `removeOutcomes` has already recorded in each mid-state.
+     for (const { mid, p } of mids) {
+@@ -812,10 +837,11 @@ export function createActionSpace(params: ActionSpaceParams): {
+     // without: the omen is spent only if they reroll, and they are free not to, so the omened draw is
+     // worth at least the plain one in every state. Offering both would double the work for nothing.
+     // Where the reroll is never worth taking, the solve publishes the step as the plain draw it then
+-    // is (`published` in markovFromItem.ts).
++    // is (`published` in markovFromItem.ts). Nor where one of several could go and only some of them are in
++    // a wanted one's way (`apart`): the player would throw the offers back by another line for each.
+     const offerDraw = (action: DesecrateAction, draw: BoneDraw | undefined): void => {
+       if (draw === undefined) return;
+-      if (echoesOk) push({ ...action, echoes: true }, draw.dist, draw.hands, { cost: echoesPrice });
++      if (echoesOk && !draw.apart) push({ ...action, echoes: true }, draw.dist, draw.hands, { cost: echoesPrice });
+       else push(action, draw.dist, draw.hands);
+     };
+     const bosses = bossTargetable ? (['blackblooded', 'liege', 'sovereign'] as const).filter((boss) => bossesWanted.has(boss)) : [];
+diff --git a/packages/optimizer/src/markovBone.ts b/packages/optimizer/src/markovBone.ts
+index bd481b89..94b6ac45 100644
+--- a/packages/optimizer/src/markovBone.ts
++++ b/packages/optimizer/src/markovBone.ts
+@@ -29,6 +29,8 @@ export interface BoneDraw {
+   /** One of the three offers taken at random: where a bone can land, not how likely the player is to end there. */
+   readonly dist: Dist;
+   readonly hands: Hands;
++  /** What came off the item first decides when the offers are worth throwing back, and a plan has room for one line. */
++  readonly apart?: boolean;
+ }
+ 
+ /** Where one offer lands: `2i` fills position `i`, `2i + 1` blocks it, and `2n` is junk on the hand's side. */
+@@ -290,6 +292,10 @@ export function joinDraws(parts: readonly { readonly p: number; readonly draw: B
+   return { dist, hands };
+ }
+ 
++/** One bone's hands where it could be dealt onto any of these items, each at its chance. A reroll stays on the item it's on. */
++export const dealtOntoOneOf = (draws: readonly (readonly [BoneDraw, number])[]): BoneDraw => (draws.length === 1 ? draws[0]![0]
++  : joinDraws(draws.map(([draw, p]) => ({ p, draw, named: (key) => key })), new Map(), () => 0));
++
+ interface BoneShape { readonly hands: Hands; readonly odds: Float64Array }
+ 
+ function shapeOf(sides: readonly { readonly side: 'prefix' | 'suffix'; readonly hands: SideHands }[], at: readonly number[], size: number): BoneShape {
+diff --git a/packages/optimizer/src/markovOffer.ts b/packages/optimizer/src/markovOffer.ts
+index 5cf93499..1deda4af 100644
+--- a/packages/optimizer/src/markovOffer.ts
++++ b/packages/optimizer/src/markovOffer.ts
+@@ -79,7 +79,7 @@ export function offerValuer(V: Float64Array, widestOffer: number): OfferValuer {
+       if (a.rerollCost !== Infinity) {
+         bar = fresh / chance + a.rerollCost;
+         for (let j = 0; j < K; j++) if (worth[j]! > bar) thrown += ofSide[j]!;
+-        if (thrown > 0) last.bar[side] = bar;
++        if (thrown > 0) last.bar[side] = Math.min(last.bar[side], bar); // a bone that could replace one of several: about the same line for each, or Echoes isn't offered (`BoneDraw.apart`)
+       }
+       if (thrown === 0) { value += fresh; for (let j = 0; j < K; j++) w[j]! += ofSide[j]!; continue; }
+       last.throw += thrown;
+diff --git a/packages/optimizer/src/markovProblem.ts b/packages/optimizer/src/markovProblem.ts
+index 8f72b47f..28852054 100644
+--- a/packages/optimizer/src/markovProblem.ts
++++ b/packages/optimizer/src/markovProblem.ts
+@@ -139,10 +139,11 @@ export function resolveProblem(
+         + ' or include it in the target');
+     }
+   }
++  // A Contempt on it is the one crafted modifier it may hold, and so is any other that's fractured.
++  const craftedCap = baseLimits.crafted - locked.filter((l) => l.mod.room).length;
+   const limits = {
+     ...baseLimits, prefixes: baseLimits.prefixes - lockedOn('prefix'), suffixes: baseLimits.suffixes - lockedOn('suffix'),
+-    // A Contempt on it is the one crafted modifier it may hold.
+-    crafted: baseLimits.crafted - locked.filter((l) => l.mod.room).length,
++    crafted: craftedCap - locked.filter((l) => !l.mod.room && isEssenceMod(l.mod)).length,
+   };
+   const spare = locked.length === 0 ? askedSpare
+     : { prefixes: askedSpare.prefixes - lockedOn('prefix'), suffixes: askedSpare.suffixes - lockedOn('suffix') };
+@@ -273,10 +274,10 @@ export function resolveProblem(
+    */
+   const rivals = [...new Set(cands.filter((c) => c.mod.source === 'perfect_essence')
+     .flatMap((c) => essenceRivals(data, pools.essence, c.mod)))];
+-  // A crafted mod the item starts with blocks a target of its family too, and no pool offers it.
++  // A crafted mod the item starts with is the one it may hold, blocks a target of its family too, and no pool offers it.
+   const heldCrafted = [...start.prefixes, ...start.suffixes].filter((p) => p.fractured !== true)
+     .map((p) => resolveMod(data, p.modId)).filter((m) => isEssenceMod(m) && !isAbyssalMark(m)); // the Mark's way off is the bone
+-  const siblings = resolveSiblings(data, pools, [...merged.targets, ...standIns], desecratable, rivals, heldCrafted, contempt || cands.some((c) => isEssenceMod(c.mod)));
++  const siblings = resolveSiblings(data, pools, [...merged.targets, ...standIns], desecratable, rivals, heldCrafted);
+   const list = siblings.list;
+   const n = list.length;
+   if (n > MAX_CANDIDATES) {
+@@ -412,11 +413,11 @@ export function resolveProblem(
+   // (a regular Essence needs a Magic item and leaves it Rare). Every position the player NAMED still
+   // counts as before — two Perfect Essences named in one slot could both be stacked on a Rare.
+   const craftedTargets = list.filter((t) => !t.twin && !t.obstacle && isEssenceMod(representative(t))).length;
+-  if (craftedTargets > limits.crafted) {
+-    return fail(limits.crafted === 1
++  if (craftedTargets > craftedCap) {
++    return fail(craftedCap === 1
+       ? 'an item can hold at most one crafted modifier (Essence, Perfect Essence or Alloy) — pick one, '
+         + 'or socket Astrid’s Creativity for a second'
+-      : `an item can hold at most ${limits.crafted} crafted modifiers (Essence, Perfect Essence or Alloy)`);
++      : `an item can hold at most ${craftedCap} crafted modifiers (Essence, Perfect Essence or Alloy)`);
+   }
+   // Every member of a merged position answers to that position, so a placed mod finds its bit by id
+   // whichever alternative it happens to be.
+@@ -454,9 +455,9 @@ export function resolveProblem(
+       .filter((m) => m !== undefined && isEssenceMod(m) && !idxOf.has(m.id));
+     // Held crafted modifiers count toward the same cap as the targets. Under the cap there is nothing
+     // to refuse: every route the model can build still ends within `limits.crafted`.
+-    const stray = craftedTargets + strays.length > limits.crafted ? strays[0] : undefined;
++    const stray = craftedTargets + strays.length > craftedCap ? strays[0] : undefined;
+     if (stray) {
+-      return fail(`${stray.id} is already on the item, and an item holds ${limits.crafted} crafted `
++      return fail(`${stray.id} is already on the item, and an item holds ${craftedCap} crafted `
+         + 'modifier(s) — Essence, Perfect Essence or Alloy — so remove it, or make it the target');
+     }
+   }
+@@ -635,8 +636,13 @@ export function resolveProblem(
+    * a bone can be spent, and on the sides `removerSides` allows: the move lands a crafted mod, and an item
+    * holds one at a time (`limits.crafted` is never below one).
+    */
+-  const listFamilies = new Set(list.flatMap((t) => [...familiesOfTarget(t)]));
+-  const removable = removerSides(data, start, list.some((t) => t.twin === true || isEssenceMod(representative(t))));
++  // A crafted mod the item holds keeps its own family's Alloy off only while it's on, which `removerOutcomes` sees.
++  const listFamilies = new Set(list.filter((t) => !(t.obstacle && heldCrafted.includes(representative(t)))).flatMap((t) => [...familiesOfTarget(t)]));
++  // What could still put a crafted mod on a RARE, and leave two of them: the junk an Alloy leaves doesn't say it's crafted. A
++  // regular Essence can't, because it takes a Magic item only, so one beside a roll (a twin) keeps nothing off: where its mod is
++  // on the item already, `removerOutcomes` sees it. Unless it picks its mod at random: a wrong one is junk that doesn't say so.
++  const craftedLater = list.some((t) => !t.obstacle && (representative(t).source === 'perfect_essence' || essenceRivals(data, pools.essence, representative(t)).length > 0));
++  const removable = removerSides(data, start, craftedLater, idxOf);
+   /** `on`: a real item, whose junk rules out a remover of its own family. The lattice doesn't know which junk it has. */
+   const removerOn = (sd: 'prefix' | 'suffix', on?: ItemState): string | undefined => !removable[sd] ? undefined : cheapestRemover(data, prices, opts.policy,
+     pools.essence[sd === 'prefix' ? 'prefixes' : 'suffixes'].filter((id) => !excluded(resolveMod(data, id), listFamilies) && (!on || familyAvailable(data, on, resolveMod(data, id)))),
+@@ -653,8 +659,8 @@ export function resolveProblem(
+   const fillers = opts.essenceFillers === false || start.rarity === 'rare' ? undefined : essenceFillers({
+     data, prices, policy: opts.policy, level, pool: pools.essence, spare, isGoal,
+     targets: list.flatMap((t) => t.mods.map((m) => m.mod)),
+-    // A second crafted mod can only come from a target's own Essence or from the remover's Alloy, or be the Mark.
+-    anywhere: remover === undefined && marked === undefined && !list.some((t) => t.twin === true || isEssenceMod(representative(t))),
++    // A second crafted mod can only come from what lands one on a Rare: a Perfect Essence, the remover's Alloy, or the Mark.
++    anywhere: remover === undefined && marked === undefined && !craftedLater,
+   });
+ 
+   return {
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 0f8c5d54..9560f492 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -464,6 +464,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         if (action.mark) {
+           // The Mark is a prefix or a suffix: either side with room, evenly (`markOutcomes`).
+           const left = remove(item, action.side);
++          if (craftedOn(left) >= limitsOf(start.base).crafted) return undefined;
+           const open = (['prefix', 'suffix'] as const).filter((sd) => !sideFull(left, sd));
+           return place(left, open[Math.floor(rng() * open.length)]!, { modId: asked.id, tierName: asked.tiers[0]!.name }, left.rarity);
+         }
+diff --git a/packages/optimizer/src/markovSiblings.ts b/packages/optimizer/src/markovSiblings.ts
+index 480d5f3d..2a191a58 100644
+--- a/packages/optimizer/src/markovSiblings.ts
++++ b/packages/optimizer/src/markovSiblings.ts
+@@ -76,10 +76,8 @@ function canBlockTwice(fams: readonly string[], others: readonly Mod[]): boolean
+ export function resolveSiblings(
+   data: PatchData, pools: ItemBase['pools'], targets: readonly McTarget[], desecratable: boolean,
+   rivals: readonly Mod[] = [],
+-  /** Mods the item STARTS with that no pool can roll — crafted ones — and that may block a target all the same. */
++  /** Crafted mods the item STARTS with. No pool can roll them, and no other crafted one fits until they're off: obstacles of their own, like rivals. */
+   held: readonly Mod[] = [],
+-  /** The craft lands a crafted mod, so one the item starts with is in its way until it's off: an obstacle of its own, like a rival. */
+-  oneCrafted = false,
+   /** Track apart the mods that can block one target two at a time, where that fits. False counts the fewest positions a craft takes. */
+   apart = true,
+ ): Siblings {
+@@ -110,7 +108,7 @@ export function resolveSiblings(
+   const twice = targets.map((t, i) => apart && canBlockTwice(famsOf[i]!, others.filter((m) => m.type === t.type)));
+   for (const mod of others) {
+     const { id } = mod;
+-    if (oneCrafted && held.includes(mod)) { groups.set(id, [mod]); continue; }
++    if (held.includes(mod)) { groups.set(id, [mod]); continue; }
+     const fams = familiesOf(mod);
+     const hit = famsOf.flatMap((f, i) => (f.some((x) => fams.includes(x)) ? [i] : []));
+     if (hit.length === 0) {
+@@ -145,7 +143,7 @@ export function resolveSiblings(
+     list.push({ mods: mods.map((mod) => ({ mod, minIndex: 0 })), type, fractured: false, obstacle: true });
+     sameSide.push(over);
+   }
+-  if (list.length > MAX_POSITIONS && twice.some(Boolean)) return resolveSiblings(data, pools, targets, desecratable, rivals, held, oneCrafted, false);
++  if (list.length > MAX_POSITIONS && twice.some(Boolean)) return resolveSiblings(data, pools, targets, desecratable, rivals, held, false);
+   const onPrefix = list.reduce((m, t, i) => (t.type === 'prefix' ? m | bit(i) : m), 0);
+   return { list, obstacles: { prefix, suffix, onPrefix }, sameSide, blocks };
+ }
+diff --git a/packages/optimizer/src/removerPick.ts b/packages/optimizer/src/removerPick.ts
+index 27f4e203..60d18fc2 100644
+--- a/packages/optimizer/src/removerPick.ts
++++ b/packages/optimizer/src/removerPick.ts
+@@ -13,14 +13,14 @@ import { stepAvailable, stepCost } from './cost.ts';
+  * while a crafted mod is wanted (`craftedWanted`), and otherwise only where every crafted mod the item STARTS
+  * with is loose on that same side. The remover fires only when the side's one removable mod is the desecrated
+  * one, so by then such a mod has left the item. That case is the middle of the loop itself: the item right
+- * after its Alloy, which a player may plan from.
++ * after its Alloy, which a player may plan from. One the plan has a place for (`tracked`) doesn't count: `removerOutcomes` sees whether it's still on.
+  */
+ export function removerSides(
+-  data: PatchData, start: ItemState, craftedWanted: boolean,
++  data: PatchData, start: ItemState, craftedWanted: boolean, tracked?: { has(id: string): boolean },
+ ): { readonly prefix: boolean; readonly suffix: boolean } {
+   const heldOff = (side: AffixType): boolean => (['prefix', 'suffix'] as const).some((sd) =>
+     (sd === 'prefix' ? start.prefixes : start.suffixes).some((p) =>
+-      p.throwaway !== true && isEssenceMod(resolveMod(data, p.modId)) && (sd !== side || p.fractured === true)));
++      p.throwaway !== true && isEssenceMod(resolveMod(data, p.modId)) && !tracked?.has(p.modId) && (sd !== side || p.fractured === true)));
+   return { prefix: !craftedWanted && !heldOff('prefix'), suffix: !craftedWanted && !heldOff('suffix') };
+ }
+ 

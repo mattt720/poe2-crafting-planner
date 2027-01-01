@@ -1,0 +1,146 @@
+diff --git a/packages/engine/src/probability.ts b/packages/engine/src/probability.ts
+index bb45e5f8..53c0df0d 100644
+--- a/packages/engine/src/probability.ts
++++ b/packages/engine/src/probability.ts
+@@ -632,9 +632,9 @@ export function perfectEssenceProbability(
+   }
+ }
+ 
+-/** Whether one Essence gives both mods: same kind, same side, and the same Essence by name on their first tier. */
++/** Whether one Essence gives both mods: same kind, same side unless it picks one, and the same Essence by name on their first tier. */
+ const sameEssence = (a: Mod, b: Mod): boolean =>
+-  a.source === b.source && a.type === b.type && a.tiers[0]?.name !== undefined && a.tiers[0].name === b.tiers[0]?.name;
++  a.source === b.source && (a.type === b.type || (a.eitherSide === true && b.eitherSide === true)) && a.tiers[0]?.name !== undefined && a.tiers[0].name === b.tiers[0]?.name;
+ 
+ const RIVALS = new WeakMap<ItemBase['pools']['essence'], Map<string, readonly Mod[]>>();
+ 
+@@ -653,7 +653,7 @@ export function essenceRivals(data: PatchData, pool: ItemBase['pools']['essence'
+   if (!byMod) RIVALS.set(pool, byMod = new Map<string, readonly Mod[]>());
+   const cached = byMod.get(mod.id);
+   if (cached) return cached;
+-  const out = (mod.type === 'prefix' ? pool.prefixes : pool.suffixes)
++  const out = (mod.eitherSide ? [...pool.prefixes, ...pool.suffixes] : mod.type === 'prefix' ? pool.prefixes : pool.suffixes)
+     .filter((id) => id !== mod.id).map((id) => resolveMod(data, id)).filter((m) => sameEssence(m, mod));
+   byMod.set(mod.id, out);
+   return out;
+diff --git a/packages/engine/src/shipMods.ts b/packages/engine/src/shipMods.ts
+index ce021d87..4e555fa4 100644
+--- a/packages/engine/src/shipMods.ts
++++ b/packages/engine/src/shipMods.ts
+@@ -41,6 +41,7 @@ export function shipModsFile(file: ModsFile): ModsFile {
+       ...(m.families ? { families: m.families } : {}),
+       tags: m.tags,
+       ...(m.alloy ? { alloy: true } : {}),
++      ...(m.eitherSide ? { eitherSide: true } : {}),
+       ...(m.fractures ? { fractures: true } : {}),
+       // SHIPPED, unlike `codes`: the picker has to know which rune offers a modifier to show it only
+       // when that rune is ticked, and that decision happens in the browser.
+diff --git a/packages/engine/src/types.ts b/packages/engine/src/types.ts
+index 1b04024f..d4db431b 100644
+--- a/packages/engine/src/types.ts
++++ b/packages/engine/src/types.ts
+@@ -53,6 +53,11 @@ export interface Mod {
+    * Sovereign Alloy", and it is priced from an entirely different poe.ninja feed.
+    */
+   readonly alloy?: boolean;
++  /**
++   * What gives this modifier picks between it and one on the OTHER side of the item (Potent Liquid Ferocity). Which side
++   * it takes a modifier off depends on the pick, so it has rules of its own (`eitherSideOutcomes`, markovActions.ts).
++   */
++  readonly eitherSide?: true;
+   /**
+    * This mod lands FRACTURED: the essence that forces it says so (Essence of the Breach, *"a new guaranteed
+    * Fractured Crafted modifier"*, poe2db). Nothing ever removes it, and an item holding it takes no Forgemark.
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index 5e3ad69c..4fbc1061 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -38,6 +38,8 @@ export const RULES = {
+   catalystTimes: undefined as number | undefined,
+   /** A Bloodvial works on a Magic item too. One video shows it (single source). */
+   vialOnMagic: false,
++  /** How often a currency that picks a side gives the modifier you want (`Mod.eitherSide`). Unpublished: a half is a guess. */
++  sidePick: 0.5,
+   /** What each Flux does (markovFlux.ts). Absent, none is ever used. */
+   fluxes: undefined as FluxTable | undefined,
+ };
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index b57c1ad0..734f8f84 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -20,7 +20,7 @@ import type { BoneDraw, Hands } from './markovBone.ts';
+ import { createBone, sameHands } from './markovBone.ts';
+ import { createJunk } from './markovJunk.ts';
+ import type { Siblings } from './markovSiblings.ts';
+-import { ECHOES_OMEN, cheapestEssenceLevel, essenceLevelOf, markFloorAt, stepIsPriced } from './cost.ts';
++import { ECHOES_OMEN, RULES, cheapestEssenceLevel, essenceLevelOf, markFloorAt, stepIsPriced } from './cost.ts';
+ import type { ActionDef, DesecrateAction, ExaltStrength, McAction } from './markovActionTypes.ts';
+ import { actionCostOf, addPriceKey, allowsAction, pricedStepOf, strengthPriceKey } from './markovActionTypes.ts';
+ import type { Dist, FlagCode, McRarity, McState, McTarget, SideIndex, StateEncoder, StateKey } from './markovState.ts';
+@@ -501,9 +501,33 @@ export function createActionSpace(params: ActionSpaceParams): {
+     const ids = new Set(essenceRivals(data, pools.essence, representative(list[i]!)).map((m) => m.id));
+     return ids.size === 0 ? [] : list.flatMap((t, j) => (ids.has(representative(t).id) ? [j] : []));
+   };
+-  const perfectEssenceOutcomes = (s: McState, i: number, constrainTo?: 'prefix' | 'suffix'): Dist => {
++  /**
++   * What gives a modifier on either side (`Mod.eitherSide`): the one at `i` at `RULES.sidePick`, or its rival on the other
++   * side. Whichever it picks takes a modifier off its own side when that's full. When it isn't, nobody knows where the one
++   * that goes comes from, so it's offered only where nothing wanted could go.
++   */
++  const eitherSideOutcomes = (s: McState, i: number): Dist => {
+     const out: Dist = new Map();
++    const other = rivalsAt(i)[0];
++    if (other === undefined || s.rarity !== 'rare' || params.fullSideRules === false) return out;
++    if (popcount((s.present | s.blocked) & craftedPositions) > 0) return out; // a second crafted modifier is refused
++    const canLose = list.some((t, j) => !t.obstacle && !t.fractured && has(s.present, j));
++    for (const [j, p] of [[i, RULES.sidePick], [other, 1 - RULES.sidePick]] as const) {
++      const { type } = list[j]!;
++      const open = type === 'prefix' ? prefixOpenIn(s) : suffixOpenIn(s);
++      const removals = open && canLose ? undefined : removeOutcomes(s, open ? undefined : type);
++      if (!removals?.size) return new Map();
++      for (const [k, q] of removals) {
++        const mid = decodeState(k);
++        addTo(out, encodeState(mid.present | bit(j), mid.blocked, mid.jp, mid.js, mid.flagged, s.rarity), p * q);
++      }
++    }
++    return out;
++  };
++  const perfectEssenceOutcomes = (s: McState, i: number, constrainTo?: 'prefix' | 'suffix'): Dist => {
+     const t = list[i]!;
++    if (representative(t).eitherSide) return constrainTo === undefined ? eitherSideOutcomes(s, i) : new Map();
++    const out: Dist = new Map();
+     if (has(s.present, i) || has(s.blocked, i)) return out;
+     // …or another position holds its family (the rolled mod it is an alternative to).
+     if (excluded(representative(t), occupiedFamilies(s.present, s.blocked, list))) return out;
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 77d90953..e612e3dd 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -447,20 +447,23 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         // (`perfectEssenceOutcomes`): at the tier the craft asked of it, which is what makes it present.
+         // A FULL add side: the removal comes off that side only (the maintainer's ruling, 2026-12-21). A
+         // remover's mod is no target's, so it lands at its one tier and the state reads it as junk.
+-        const mod = resolveMod(data, action.target);
++        const asked = resolveMod(data, action.target);
+         if (action.mark) {
+           // The Mark is a prefix or a suffix: either side with room, evenly (`markOutcomes`).
+           const left = remove(item, action.side);
+           const open = (['prefix', 'suffix'] as const).filter((sd) => !sideFull(left, sd));
+-          return place(left, open[Math.floor(rng() * open.length)]!, { modId: mod.id, tierName: mod.tiers[0]!.name }, left.rarity);
++          return place(left, open[Math.floor(rng() * open.length)]!, { modId: asked.id, tierName: asked.tiers[0]!.name }, left.rarity);
+         }
+-        const i = idxOf.get(action.target);
++        // One that lands on either side picks first, and what it picks decides the side (`eitherSideOutcomes`).
++        const mod = asked.eitherSide && rng() >= RULES.sidePick ? essenceRivals(data, start.base.pools.essence, asked)[0]! : asked;
++        const i = idxOf.get(mod.id);
+         const minIndex = i === undefined ? 0 : list[i]!.mods.find((m) => m.mod.id === mod.id)?.minIndex ?? 0;
+         const addFull = (mod.type === 'prefix' ? item.prefixes : item.suffixes).length >= capOf(item.rarity, mod.type);
+         const mid = item.prefixes.length + item.suffixes.length === 0 ? item
+           : remove(item, action.side ?? (addFull ? mod.type : undefined));
+         if ((mod.type === 'prefix' ? mid.prefixes : mid.suffixes).length >= capOf(mid.rarity, mod.type)) return undefined;
+-        return given(mid, mod, Math.min(minIndex, mod.tiers.length - 1), mid.rarity);
++        const tier = Math.min(minIndex, mod.tiers.length - 1);
++        return mod.eitherSide ? place(mid, mod.type, { modId: mod.id, tierName: mod.tiers[tier]!.name }, mid.rarity) : given(mid, mod, tier, mid.rarity);
+       }
+       default:
+         return undefined;

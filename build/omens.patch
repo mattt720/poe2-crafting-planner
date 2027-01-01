@@ -1,0 +1,270 @@
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index 5f6e13e3..4fd8afcc 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -33,6 +33,8 @@ export const ECHOES_OMEN = 'OmenofAbyssalEchoes';
+ export const RULES = {
+   /** The lowest level a bone on the Mark of the Abyssal Lord offers, in hundredths of the item's. Published nowhere: 40 is the maintainer's (`MARK_FLOOR_SHARE`), 0 the cautious one. */
+   markFloor: 100 * MARK_FLOOR_SHARE,
++  /** How many times likelier catalysts make their tag, in place of `CATALYST_TIMES`: that one is an estimate. */
++  catalystTimes: undefined as number | undefined,
+ };
+ /** That lowest level, on an item of this one. */
+ export const markFloorAt = (level: number): number => (RULES.markFloor / 100) * level;
+diff --git a/packages/optimizer/src/markovActionTypes.ts b/packages/optimizer/src/markovActionTypes.ts
+index 9476accd..6cca4343 100644
+--- a/packages/optimizer/src/markovActionTypes.ts
++++ b/packages/optimizer/src/markovActionTypes.ts
+@@ -18,13 +18,15 @@ export type ExaltStrength = 'base' | 'greater' | 'perfect';
+ /** Every currency+omen the MDP can play. Exalts fan out over {side} × {strength}. */
+ export type McAction =
+   | { readonly currency: 'exalt'; readonly strength: ExaltStrength; readonly side?: 'prefix' | 'suffix'; readonly catalyst?: CatalystTag }
++  // An Exalt with an Omen of Greater Exaltation: two modifiers, one after the other. Never beside another omen.
++  | { readonly currency: 'greater-exalt'; readonly strength: ExaltStrength }
+   // `light` = Omen of Light: removes the item's desecrated mod outright (P=1) instead of rolling the
+   // uniform 1/N. Mutually exclusive with a side omen — Light already names its target exactly.
+   | { readonly currency: 'annul'; readonly side?: 'prefix' | 'suffix'; readonly light?: true }
+   // `whittling` = Omen of Whittling: the removal takes the lowest-LEVEL mod instead of a uniform one, on
+   // second pass's states, which remember level bands (markovWhittled.ts). `named` is its best case — the player
+   // names the removal (`WhittlingChoice`) — which only bounds what the omen could save: no plan plays it.
+-  // `strength`: a Greater or Perfect Chaos Orb, played only under the omen (a plain one moved no answer).
++  // `strength`: a Greater or Perfect Chaos Orb.
+   // `side` = Omen of Sinistral / Dextral Erasure: only a prefix, or only a suffix, comes off. It does not steer what is added.
+   // With `whittling` too, that side's lowest-level one.
+   | { readonly currency: 'chaos'; readonly side?: 'prefix' | 'suffix'; readonly whittling?: true; readonly strength?: 'greater' | 'perfect'; readonly named?: WhittlingChoice }
+@@ -135,6 +137,8 @@ export function pricedStepOf(action: McAction): PricedStep {
+   switch (action.currency) {
+     case 'exalt':
+       return { currency: 'exalt', tier: action.strength, ...(action.side ? { constrainTo: action.side } : {}), ...(action.catalyst ? { catalyst: action.catalyst } : {}) };
++    case 'greater-exalt':
++      return { currency: 'greater-exalt', tier: action.strength };
+     case 'annul': {
+       // Light names its target outright, so it is never combined with a side omen (see McAction).
+       const omen = action.light ? 'light' : asOmen(action.side);
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index adee0c46..b57c1ad0 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -169,6 +169,10 @@ export function createActionSpace(params: ActionSpaceParams): {
+   const sinistralExaltOk = omenOk('OmenofSinistralExaltation');
+   const dextralExaltOk = omenOk('OmenofDextralExaltation');
+   const lightOk = omenOk('OmenofLight');
++  const greaterExaltOk = omenOk('OmenofGreaterExaltation');
++  /** The Chaos Orbs on offer. The game refuses a stronger one on an item below its minimum level. */
++  const chaosGrades = (['base', 'greater', 'perfect'] as const)
++    .filter((g) => g === 'base' || (CURRENCY_FLOOR.exalt[g] <= level && prices.currency[`chaos_${g}`] !== undefined && notExcluded(`chaos_${g}`)));
+   const necromancyOk = (sd: 'prefix' | 'suffix'): boolean =>
+     omenOk(sd === 'prefix' ? 'OmenofSinistralNecromancy' : 'OmenofDextralNecromancy');
+   // The omen is spent only on a reroll, so its price travels as the reroll's cost — never in an action's
+@@ -325,19 +329,33 @@ export function createActionSpace(params: ActionSpaceParams): {
+     return out;
+   };
+ 
+-  /** Chaos = remove one uniformly-random mod, then add one weighted mod (base strength) on the freed item. */
+-  const chaosOutcomes = (s: McState, side?: 'prefix' | 'suffix'): Dist => {
+-    const removals = removeOutcomes(s, side);
++  /** Chaos = remove one uniformly-random mod, of one side under an Omen of Erasure, then add one weighted mod of level `floor`
++   *  or more, on either side of the freed item. */
++  const chaosOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix', floor = 0): Dist => {
++    const removals = removeOutcomes(s, constrainTo);
+     const out: Dist = new Map();
+     for (const [midKey, pRem] of removals) {
+       const mid = decodeState(midKey);
+-      const adds = addOutcomes(mid, 0, undefined, mid.rarity, undefined, true);
++      const adds = addOutcomes(mid, floor, undefined, mid.rarity, undefined, true);
++      if (adds.size === 0 && floor > 0) return new Map(); // an item too low for this orb: not a cheap Annulment
+       if (adds.size === 0) { addTo(out, midKey, pRem); continue; } // no add possible → just the removal
+       for (const [toKey, pAdd] of adds) addTo(out, toKey, pRem * pAdd);
+     }
+     return out;
+   };
+ 
++  /** An Exalt with an Omen of Greater Exaltation: two adds in a row. Offered only where both have room and something to roll. */
++  const greaterExaltOutcomes = (s: McState, floor: number): Dist => {
++    const out: Dist = new Map();
++    if (prefUsed(s, side) + sufUsed(s, side) + 2 > perSideCap(s.rarity, 'prefix', limits) + perSideCap(s.rarity, 'suffix', limits)) return out;
++    for (const [midKey, p] of addOutcomes(s, floor)) {
++      const adds = addOutcomes(decodeState(midKey), floor);
++      if (adds.size === 0) return new Map();
++      for (const [toKey, q] of adds) addTo(out, toKey, p * q);
++    }
++    return out;
++  };
++
+   // ── Desecration ────────────────────────────────────────────────────────────────────────────────
+   /**
+    * The bosses whose omen can land something this craft WANTS.
+@@ -806,10 +824,17 @@ export function createActionSpace(params: ActionSpaceParams): {
+       push({ currency: 'annul', ...(constrainTo ? { side: constrainTo } : {}) }, removeOutcomes(s, constrainTo));
+     }
+     if (lightOk) push({ currency: 'annul', light: true }, lightOutcomes(s));
+-    push({ currency: 'chaos' }, chaosOutcomes(s));
+-    // Only where both sides have something to lose: elsewhere the omen changes nothing, and working that out costs as much as a real move.
+-    if (erasures.length > 0 && removeOutcomes(s, 'prefix').size > 0 && removeOutcomes(s, 'suffix').size > 0) {
+-      for (const side of erasures) push({ currency: 'chaos', side }, chaosOutcomes(s, side));
++    if (greaterExaltOk) {
++      for (const strength of strengths) push({ currency: 'greater-exalt', strength }, greaterExaltOutcomes(s, CURRENCY_FLOOR.exalt[strength]));
++    }
++    // The Exalted Orb's ladder of minimum levels is the Chaos Orb's too, as Whittling reads it. An omen only where both sides have
++    // something to lose: elsewhere it changes nothing, and working that out costs as much as a real move.
++    const chooses = erasures.length > 0 && removeOutcomes(s, 'prefix').size > 0 && removeOutcomes(s, 'suffix').size > 0;
++    for (const constrainTo of chooses ? [undefined, ...erasures] : [undefined]) {
++      for (const grade of chaosGrades) {
++        push({ currency: 'chaos', ...(grade === 'base' ? {} : { strength: grade }), ...(constrainTo ? { side: constrainTo } : {}) },
++          chaosOutcomes(s, constrainTo, CURRENCY_FLOOR.exalt[grade]));
++      }
+     }
+     if (desecratable) {
+       // The untargeted draw is always available: it needs no omen, so nothing about the base or the
+diff --git a/packages/optimizer/src/markovFromItem.ts b/packages/optimizer/src/markovFromItem.ts
+index 4e1fece8..0872daba 100644
+--- a/packages/optimizer/src/markovFromItem.ts
++++ b/packages/optimizer/src/markovFromItem.ts
+@@ -29,7 +29,7 @@
+ //     crafts measured (TODO 23, 2026-09-24).
+ //   • The Omen of Whittling removes the lowest-LEVEL mod, and the state keeps no levels. A second pass adds
+ //     states that remember level BANDS and plays it there (`whittling: true`, markovWhittled.ts), within the
+-//     replay's reach (scripts/whittling.mts). Not played: Greater Exaltation (14a, measured).
++//     replay's reach (scripts/whittling.mts).
+ 
+ import type { ItemState, PatchData } from '../../engine/src/types.ts';
+ import type { CurrencyPolicy, Prices } from './cost.ts';
+@@ -314,7 +314,7 @@ export interface MarkovOptions {
+   readonly lockCeiling?: number;
+   /**
+    * Exalts with catalysts on a Ring or an Amulet (markovCatalyst.ts): how many times likelier a full 20% makes the
+-   * modifiers of its tag. `CATALYST_TIMES` unless said; `false` offers none. Only where the sheet prices the omen and
++   * modifiers of its tag. `RULES.catalystTimes` or `CATALYST_TIMES` unless said; `false` offers none. Only where the sheet prices the omen and
+    * the catalyst.
+    */
+   readonly catalysts?: number | false;
+diff --git a/packages/optimizer/src/markovMethod.ts b/packages/optimizer/src/markovMethod.ts
+index ec637263..1de9121d 100644
+--- a/packages/optimizer/src/markovMethod.ts
++++ b/packages/optimizer/src/markovMethod.ts
+@@ -758,8 +758,8 @@ export function specOf(t: Pick<RouteTable, 'positions' | 'slotMasks'>, a: McActi
+   };
+   switch (a.currency) {
+     case 'restart': return { currency: 'restart' };
+-    case 'chaos': return a.whittling ? undefined : { currency: 'chaos', ...(a.side ? { side: a.side } : {}) };
+-    case 'forgemark': case 'fracture': return undefined; // no rule names either yet (v1)
++    case 'chaos': return a.whittling || a.strength ? undefined : { currency: 'chaos', ...(a.side ? { side: a.side } : {}) };
++    case 'forgemark': case 'fracture': case 'greater-exalt': return undefined; // no rule names these yet (v1)
+     case 'exalt': { // nor a catalysed Exalt
+       if (a.catalyst !== undefined) return undefined;
+       return { currency: 'exalt', strength: a.strength, ...(a.side ? { side: a.side } : {}) };
+diff --git a/packages/optimizer/src/markovOwn.ts b/packages/optimizer/src/markovOwn.ts
+index cf27930d..12c039fa 100644
+--- a/packages/optimizer/src/markovOwn.ts
++++ b/packages/optimizer/src/markovOwn.ts
+@@ -152,6 +152,11 @@ export function ownPass(p: McProblem, l: BuiltLattice, solved: McSolved, opts: M
+       for (const to of rolls(x, left, CURRENCY_FLOOR.exalt[act.strength], act.side, act.catalyst)) addTo(out, keep(landed(x, to), left), to.p);
+       return out;
+     }
++    if (act.currency === 'greater-exalt') {
++      const floor = CURRENCY_FLOOR.exalt[act.strength];
++      for (const one of rolls(x, left, floor)) for (const two of rolls(landed(x, one), left, floor)) addTo(out, keep(landed(landed(x, one), two), left), one.p * two.p);
++      return out;
++    }
+     if (act.currency === 'annul') {
+       if (act.light) for (const t of a.to) addTo(out, keep(decodeState(l.allStates[t]!), at(left).flagged ? left & ~bit(carved) : left), 1);
+       else for (const o of removals(x, left, act.side)) addTo(out, keep(o.y, o.left), o.p);
+@@ -159,7 +164,7 @@ export function ownPass(p: McProblem, l: BuiltLattice, solved: McSolved, opts: M
+     }
+     if (act.currency === 'chaos') {
+       for (const o of removals(x, left, act.side)) {
+-        const adds = rolls(o.y, o.left, 0, undefined, undefined, true);
++        const adds = rolls(o.y, o.left, CURRENCY_FLOOR.exalt[act.strength ?? 'base'], undefined, undefined, true);
+         if (adds.length === 0) addTo(out, keep(o.y, o.left), o.p);
+         for (const to of adds) addTo(out, keep(landed(o.y, to), o.left), o.p * to.p);
+       }
+diff --git a/packages/optimizer/src/markovProblem.ts b/packages/optimizer/src/markovProblem.ts
+index c86c67d5..a7916034 100644
+--- a/packages/optimizer/src/markovProblem.ts
++++ b/packages/optimizer/src/markovProblem.ts
+@@ -8,7 +8,7 @@ import { excluded, familiesOf, modTierWeight, resolveMod } from '../../engine/sr
+ import { carvedInReach, essenceRivals, forgemarkMaterialFor, isEssenceMod } from '../../engine/src/probability.ts';
+ import { limitsOf } from '../../engine/src/item.ts';
+ import type { Prices } from './cost.ts';
+-import { CATALYSING_OMEN, catalystKey, pricesForBase, stepAvailable } from './cost.ts';
++import { CATALYSING_OMEN, RULES, catalystKey, pricesForBase, stepAvailable } from './cost.ts';
+ import { whittles } from './markovWhittling.ts';
+ import { CATALYST_TAGS, CATALYST_TIMES, takesCatalysts } from './markovCatalyst.ts';
+ import { cheapestRemover, removerSides } from './removerPick.ts';
+@@ -207,7 +207,7 @@ export function resolveProblem(
+     || opts.policy?.excluded.has(CATALYSING_OMEN) ? []
+     : CATALYST_TAGS.filter((tag) => prices.currency[catalystKey(tag)] !== undefined && !opts.policy?.excluded.has(catalystKey(tag))
+       && targets.some((t) => { const m = resolveMod(data, t.modId); return m.source === 'normal' && m.tags.includes(tag); }));
+-  const catalysts = tags.length === 0 ? undefined : { tags, times: opts.catalysts === undefined || opts.catalysts === false ? CATALYST_TIMES : opts.catalysts };
++  const catalysts = tags.length === 0 ? undefined : { tags, times: opts.catalysts === undefined || opts.catalysts === false ? RULES.catalystTimes ?? CATALYST_TIMES : opts.catalysts };
+   /*
+    * ESSENCE TWINS are offered, not asked for (essenceTwins.ts). Each costs a position, and a craft whose
+    * named targets and their siblings already fill the model must not be refused for an offer the player
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 50c1f4fc..45cb7ec0 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -362,6 +362,11 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         return add(item, CURRENCY_FLOOR[action.currency][action.strength], side, into, undefined,
+           catalyst === undefined ? undefined : { tag: catalyst, times: catalystTimes! }) ?? 'nothing-rolls';
+       }
++      case 'greater-exalt': {
++        const floor = CURRENCY_FLOOR.exalt[action.strength];
++        const one = add(item, floor, undefined, 'rare');
++        return (one && add(one, floor, undefined, 'rare')) ?? 'nothing-rolls';
++      }
+       case 'alchemy': {
+         // The item's own mods go, then four are rolled one after the other (`alchemyOutcomes`).
+         let it: ItemState = { ...item, rarity: 'rare', prefixes: [], suffixes: [] };
+diff --git a/packages/optimizer/src/markovUses.ts b/packages/optimizer/src/markovUses.ts
+index 115a3531..6690a7aa 100644
+--- a/packages/optimizer/src/markovUses.ts
++++ b/packages/optimizer/src/markovUses.ts
+@@ -85,13 +85,13 @@ const DENSE_MAX = 1_000;
+ /** The orb a move spends, its omens taken off — the name its count is shown under. */
+ function orbOf(a: McAction): McAction {
+   switch (a.currency) {
+-    case 'exalt': return { currency: 'exalt', strength: a.strength };
++    case 'exalt': case 'greater-exalt': return { currency: 'exalt', strength: a.strength };
+     case 'annul': return { currency: 'annul' };
+     case 'desecrate': return a.ancient ? { currency: 'desecrate', ancient: true } : { currency: 'desecrate' };
+     // The remover keeps its flag: its row is the Alloy by name, not "Perfect Essence"; the Mark's essence too.
+     case 'perfect-essence': return { currency: 'perfect-essence', target: a.target, ...(a.remover ? { remover: true as const } : {}), ...(a.mark ? { mark: true as const } : {}) };
+     // A Chaos Orb with the Omen of Whittling is still a Chaos Orb; the omen is its own row.
+-    case 'chaos': return { currency: 'chaos' };
++    case 'chaos': return { currency: 'chaos', ...(a.strength ? { strength: a.strength } : {}) };
+     // One Forgemark of its grade, whatever it marked: each mark spends one (`stepPriceParts`).
+     case 'forgemark': return { currency: 'forgemark', strength: a.strength, markJp: 0, markJs: 0, markBlocked: 0, material: a.material };
+     default: return a;
+diff --git a/packages/optimizer/src/markovWhittled.ts b/packages/optimizer/src/markovWhittled.ts
+index b3f2491b..329d8150 100644
+--- a/packages/optimizer/src/markovWhittled.ts
++++ b/packages/optimizer/src/markovWhittled.ts
+@@ -427,7 +427,12 @@ export function whittledLattice(p: McProblem, l: BuiltLattice, solved: McSolved,
+         return out;
+       }
+       case 'chaos': {
+-        for (const { left, p: q } of act.side ? named(levels.offAtRandom(x, act.side)) : offAny(from)) refill(out, left, q, 0);
++        for (const { left, p: q } of act.side ? named(levels.offAtRandom(x, act.side)) : offAny(from)) refill(out, left, q, CURRENCY_FLOOR.exalt[act.strength ?? 'base']);
++        return out;
++      }
++      case 'greater-exalt': {
++        const floor = CURRENCY_FLOOR.exalt[act.strength];
++        added(from, floor, undefined, 'rare', undefined, (y, q) => { added(y, floor, undefined, 'rare', undefined, (z, r) => { to(out, place(z), q * r); }); });
+         return out;
+       }
+       case 'alchemy': {
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index 81dec0c5..413cb3c5 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -463,6 +463,9 @@ export function actionLabel(data: PatchData, action: McAction): string {
+     if (strengthLabel) return `Exalt (${strengthLabel})`;
+     return 'Exalt';
+   }
++  if (action.currency === 'greater-exalt') {
++    return `Exalt (${action.strength === 'base' ? '' : action.strength === 'greater' ? 'Greater, ' : 'Perfect, '}Omen of Greater Exaltation)`;
++  }
+   if (action.currency === 'annul') {
+     if (action.light) return 'Annul (Omen of Light)';
+     const sideLabel = action.side === 'prefix' ? 'Sinistral' : action.side === 'suffix' ? 'Dextral' : null;

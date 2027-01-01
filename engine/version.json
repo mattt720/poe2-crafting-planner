@@ -1,0 +1,21 @@
+{
+ "engine": "https://github.com/Dboire9/POE2_HTC",
+ "commit": "bd38a6ec0b0602672d2edb80e36d5dc6b7f13bc6",
+ "patch": "1.0.0",
+ "client": "1.0.1.2.3",
+ "dataDate": "2026-12-31",
+ "repoe": "1.0.1.2.3",
+ "jewels": {
+  "modifiers": {
+   "source": "https://raw.githubusercontent.com/repoe-fork/poe2/HEAD/data/mods.json",
+   "client": "1.0.1.2.3",
+   "read": "2026-12-31"
+  },
+  "emotions": "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/d6633d6/src/Data/LiquidEmotions.lua (MIT, Copyright (c) 2016 David Gowor), exported from the game's data for 1.0 on 2026-12-11"
+ },
+ "corrections": {
+  "checked": "2026-12-29",
+  "made": 48,
+  "left": []
+ }
+}

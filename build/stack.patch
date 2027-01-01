@@ -1,0 +1,227 @@
+diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
+index bafaedeb..45406e32 100644
+--- a/packages/optimizer/src/cost.ts
++++ b/packages/optimizer/src/cost.ts
+@@ -42,6 +42,12 @@ export const RULES = {
+   marksFree: true,
+   /** How many times likelier catalysts make their tag, in place of `CATALYST_TIMES`: that one is an estimate. */
+   catalystTimes: undefined as number | undefined,
++  /** An Omen of Greater Exaltation works on one orb with a Sinistral or Dextral one, and with Catalysing. */
++  exaltOmensStack: false,
++  /** Catalysts do their work with another omen on the orb as well. Off: Catalysing has an orb to itself. */
++  catalystsBesideOmens: true,
++  /** Catalysts boost both of the modifiers an Omen of Greater Exaltation brings. Off: only the first. Nobody has shown it either way. */
++  catalystsBoostBoth: false,
+   /** A Bloodvial works on a Magic item too. One video shows it (single source). */
+   vialOnMagic: false,
+   /** How often a currency that picks a side gives the modifier you want (`Mod.eitherSide`). Unpublished: a half is a guess. */
+@@ -266,6 +272,12 @@ export function currencyKey(step: PricedStep): string {
+   return orb;
+ }
+ 
++/** The omens an Exalted Orb is played with, Greater Exaltation's own left out. */
++const besidesOf = ({ catalyst, constrainTo }: PricedStep): string[] => [
++  ...(catalyst === undefined ? [] : [CATALYSING_OMEN]),
++  ...(constrainTo === undefined ? [] : [constrainTo === 'prefix' ? 'OmenofSinistralExaltation' : 'OmenofDextralExaltation']),
++];
++
+ /**
+  * Every omen id a step invokes (for the omen surcharge); empty when it uses none. A step can invoke
+  * MORE than one: a Desecration may carry both a boss omen (which pool it draws from) and a
+@@ -274,10 +286,7 @@ export function currencyKey(step: PricedStep): string {
+ export function stepOmenIds(step: PricedStep): string[] {
+   switch (step.currency) {
+     case 'exalt':
+-      return [
+-        ...(step.catalyst !== undefined ? [CATALYSING_OMEN] : []),
+-        ...(step.constrainTo === 'prefix' ? ['OmenofSinistralExaltation'] : step.constrainTo === 'suffix' ? ['OmenofDextralExaltation'] : []),
+-      ];
++      return besidesOf(step);
+     // A throwaway Exalt forced onto one side spends the same Exaltation omen. A Regal takes no side
+     // omen here — none is modelled for a named Regal either — and its odds ignore the field to match.
+     case 'throwaway':
+@@ -316,7 +325,7 @@ export function stepOmenIds(step: PricedStep): string[] {
+     // without it is just an Exalt, which the plan vocabulary already has, so there is no unomened
+     // variant to branch on the way `constrainTo` branches above.
+     case 'greater-exalt':
+-      return ['OmenofGreaterExaltation'];
++      return ['OmenofGreaterExaltation', ...besidesOf(step)];
+     case 'desecrate': {
+       const ids: string[] = [];
+       if (step.boss === 'blackblooded') ids.push('OmenoftheBlackblooded');
+diff --git a/packages/optimizer/src/markovActionTypes.ts b/packages/optimizer/src/markovActionTypes.ts
+index 1f41ef6c..aea5d969 100644
+--- a/packages/optimizer/src/markovActionTypes.ts
++++ b/packages/optimizer/src/markovActionTypes.ts
+@@ -18,8 +18,8 @@ export type ExaltStrength = 'base' | 'greater' | 'perfect';
+ /** Every currency+omen the MDP can play. Exalts fan out over {side} × {strength}. */
+ export type McAction =
+   | { readonly currency: 'exalt'; readonly strength: ExaltStrength; readonly side?: 'prefix' | 'suffix'; readonly catalyst?: CatalystTag }
+-  // An Exalt with an Omen of Greater Exaltation: two modifiers, one after the other. Never beside another omen.
+-  | { readonly currency: 'greater-exalt'; readonly strength: ExaltStrength }
++  // An Exalt with an Omen of Greater Exaltation: two modifiers, one after the other. Beside other omens where `RULES.exaltOmensStack`.
++  | { readonly currency: 'greater-exalt'; readonly strength: ExaltStrength; readonly side?: 'prefix' | 'suffix'; readonly catalyst?: CatalystTag }
+   // `light` = Omen of Light: removes the item's desecrated mod outright (P=1) instead of rolling the
+   // uniform 1/N. Mutually exclusive with a side omen — Light already names its target exactly.
+   | { readonly currency: 'annul'; readonly side?: 'prefix' | 'suffix'; readonly light?: true }
+@@ -152,9 +152,8 @@ export function pricedStepOf(action: McAction): PricedStep {
+     side === 'prefix' ? 'sinistral' : side === 'suffix' ? 'dextral' : undefined;
+   switch (action.currency) {
+     case 'exalt':
+-      return { currency: 'exalt', tier: action.strength, ...(action.side ? { constrainTo: action.side } : {}), ...(action.catalyst ? { catalyst: action.catalyst } : {}) };
+     case 'greater-exalt':
+-      return { currency: 'greater-exalt', tier: action.strength };
++      return { currency: action.currency, tier: action.strength, ...(action.side ? { constrainTo: action.side } : {}), ...(action.catalyst ? { catalyst: action.catalyst } : {}) };
+     case 'annul': {
+       // Light names its target outright, so it is never combined with a side omen (see McAction).
+       const omen = action.light ? 'light' : asOmen(action.side);
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index 8b138b25..15eccb7f 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -479,11 +479,11 @@ export function createActionSpace(params: ActionSpaceParams): {
+   };
+ 
+   /** An Exalt with an Omen of Greater Exaltation: two adds in a row. Offered only where both have room and something to roll. */
+-  const greaterExaltOutcomes = (s: McState, floor: number): Dist => {
++  const greaterExaltOutcomes = (s: McState, floor: number, only?: 'prefix' | 'suffix', catalyst?: CatalystTag): Dist => {
+     const out: Dist = new Map();
+     if (prefUsed(s, side) + sufUsed(s, side) + 2 > perSideCap(s.rarity, 'prefix', limits) + perSideCap(s.rarity, 'suffix', limits)) return out;
+-    for (const [midKey, p] of addOutcomes(s, floor)) {
+-      const adds = addOutcomes(decodeState(midKey), floor);
++    for (const [midKey, p] of addOutcomes(s, floor, only, s.rarity, catalyst)) {
++      const adds = addOutcomes(decodeState(midKey), floor, only, s.rarity, RULES.catalystsBoostBoth ? catalyst : undefined);
+       if (adds.size === 0) return new Map();
+       for (const [toKey, q] of adds) addTo(out, toKey, p * q);
+     }
+@@ -986,7 +986,8 @@ export function createActionSpace(params: ActionSpaceParams): {
+     // Beside a side omen too: both are spent on the one Exalt (the maintainer, 2026-12-28). Not where the other side is full:
+     // there the side omen changes nothing.
+     const bothOpen = prefixOpenIn(s) && suffixOpenIn(s);
+-    for (const constrainTo of exaltSides) {
++    const besides = RULES.exaltOmensStack ? exaltSides.filter((sd) => sd !== undefined) : [];
++    for (const constrainTo of RULES.catalystsBesideOmens ? exaltSides : [undefined]) {
+       if (constrainTo !== undefined && !bothOpen) continue;
+       for (const catalyst of tagsWorth(s, constrainTo)) {
+         for (const strength of strengths) {
+@@ -995,12 +996,21 @@ export function createActionSpace(params: ActionSpaceParams): {
+         }
+       }
+     }
++    for (const side of greaterExaltOk && RULES.exaltOmensStack && RULES.catalystsBesideOmens ? [undefined, ...besides] : []) {
++      for (const catalyst of tagsWorth(s, side)) {
++        for (const strength of strengths) {
++          push({ currency: 'greater-exalt', strength, ...(side ? { side } : {}), catalyst }, greaterExaltOutcomes(s, CURRENCY_FLOOR.exalt[strength], side, catalyst));
++        }
++      }
++    }
+     for (const constrainTo of [undefined, 'prefix', 'suffix'] as const) {
+       push({ currency: 'annul', ...(constrainTo ? { side: constrainTo } : {}) }, annulOutcomes(s, constrainTo));
+     }
+     if (lightOk) push({ currency: 'annul', light: true }, lightOutcomes(s));
+     if (greaterExaltOk) {
+-      for (const strength of strengths) push({ currency: 'greater-exalt', strength }, greaterExaltOutcomes(s, CURRENCY_FLOOR.exalt[strength]));
++      for (const side of [undefined, ...besides]) {
++        for (const strength of strengths) push({ currency: 'greater-exalt', strength, ...(side ? { side } : {}) }, greaterExaltOutcomes(s, CURRENCY_FLOOR.exalt[strength], side));
++      }
+     }
+     // The Exalted Orb's ladder of minimum levels is the Chaos Orb's too, as Whittling reads it. An omen only where both sides have
+     // something to lose: elsewhere it changes nothing, and working that out costs as much as a real move.
+diff --git a/packages/optimizer/src/markovCatalyst.ts b/packages/optimizer/src/markovCatalyst.ts
+index a4c0d7fa..281ea697 100644
+--- a/packages/optimizer/src/markovCatalyst.ts
++++ b/packages/optimizer/src/markovCatalyst.ts
+@@ -6,7 +6,8 @@
+ //
+ // One move, not two: the omen spends all the quality on the next Exalt, so catalysts are put on just before it.
+ //
+-// WITH A SINISTRAL OR DEXTRAL EXALTATION too, both omens spent on the one Exalt (the maintainer, 2026-12-28).
++// WITH A SINISTRAL OR DEXTRAL EXALTATION too, both omens spent on the one Exalt (the maintainer, 2026-12-28; one ring in game
++// used up both and the quality). With a Greater Exaltation only where `RULES.catalystsBesideOmens` says so.
+ 
+ import type { Mod, PatchData } from '../../engine/src/types.ts';
+ import { modTierWeight, poolTotalWeight, resolveMod } from '../../engine/src/pool.ts';
+diff --git a/packages/optimizer/src/markovOwn.ts b/packages/optimizer/src/markovOwn.ts
+index 12c039fa..edf846c6 100644
+--- a/packages/optimizer/src/markovOwn.ts
++++ b/packages/optimizer/src/markovOwn.ts
+@@ -17,6 +17,7 @@ import type { ActionDef } from './markovActions.ts';
+ import { joinDraws, type Hands } from './markovBone.ts';
+ import { createActionSpace } from './markovActions.ts';
+ import { createCompiler, forEachOutcome, redirected, type CompiledAction } from './markovCompile.ts';
++import { RULES } from './cost.ts';
+ import type { MarkovOptions } from './markovFromItem.ts';
+ import type { BuiltLattice, McLattice } from './markovLattice.ts';
+ import { ownLeft } from './markovLocate.ts';
+@@ -154,7 +155,8 @@ export function ownPass(p: McProblem, l: BuiltLattice, solved: McSolved, opts: M
+     }
+     if (act.currency === 'greater-exalt') {
+       const floor = CURRENCY_FLOOR.exalt[act.strength];
+-      for (const one of rolls(x, left, floor)) for (const two of rolls(landed(x, one), left, floor)) addTo(out, keep(landed(landed(x, one), two), left), one.p * two.p);
++      const again = RULES.catalystsBoostBoth ? act.catalyst : undefined;
++      for (const one of rolls(x, left, floor, act.side, act.catalyst)) for (const two of rolls(landed(x, one), left, floor, act.side, again)) addTo(out, keep(landed(landed(x, one), two), left), one.p * two.p);
+       return out;
+     }
+     if (act.currency === 'annul') {
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index 7d1c6dd3..c14b99d1 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -489,8 +489,10 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+       }
+       case 'greater-exalt': {
+         const floor = CURRENCY_FLOOR.exalt[action.strength];
+-        const one = add(item, floor, undefined, 'rare');
+-        return (one && add(one, floor, undefined, 'rare')) ?? 'nothing-rolls';
++        if (action.catalyst !== undefined && catalystTimes === undefined) return undefined;
++        const boost = action.catalyst === undefined ? undefined : { tag: action.catalyst, times: catalystTimes! };
++        const one = add(item, floor, action.side, 'rare', undefined, boost);
++        return (one && add(one, floor, action.side, 'rare', undefined, RULES.catalystsBoostBoth ? boost : undefined)) ?? 'nothing-rolls';
+       }
+       case 'alchemy': {
+         // The item's own mods go, then four are rolled one after the other (`alchemyOutcomes`).
+diff --git a/packages/optimizer/src/markovWhittled.ts b/packages/optimizer/src/markovWhittled.ts
+index 0ed87813..b5572d6b 100644
+--- a/packages/optimizer/src/markovWhittled.ts
++++ b/packages/optimizer/src/markovWhittled.ts
+@@ -17,7 +17,7 @@ import type { ItemState } from '../../engine/src/types.ts';
+ import { CURRENCY_FLOOR } from '../../engine/src/types.ts';
+ import { ANCIENT_BONE_FLOOR } from '../../engine/src/probability.ts';
+ import { resolveMod } from '../../engine/src/pool.ts';
+-import { cheapestEssenceLevel, markFloorAt } from './cost.ts';
++import { RULES, cheapestEssenceLevel, markFloorAt } from './cost.ts';
+ import { alchemyDraws } from './markovAlchemy.ts';
+ import type { McAction } from './markovActions.ts';
+ import type { CompiledAction } from './markovCompile.ts';
+@@ -432,7 +432,7 @@ export function whittledLattice(p: McProblem, l: BuiltLattice, solved: McSolved,
+       }
+       case 'greater-exalt': {
+         const floor = CURRENCY_FLOOR.exalt[act.strength];
+-        added(from, floor, undefined, 'rare', undefined, (y, q) => { added(y, floor, undefined, 'rare', undefined, (z, r) => { to(out, place(z), q * r); }); });
++        added(from, floor, act.side, 'rare', act.catalyst, (y, q) => { added(y, floor, act.side, 'rare', RULES.catalystsBoostBoth ? act.catalyst : undefined, (z, r) => { to(out, place(z), q * r); }); });
+         return out;
+       }
+       case 'alchemy': {
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index af647eeb..75802428 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -467,7 +467,8 @@ export function actionLabel(data: PatchData, action: McAction): string {
+     return 'Exalt';
+   }
+   if (action.currency === 'greater-exalt') {
+-    return `Exalt (${action.strength === 'base' ? '' : action.strength === 'greater' ? 'Greater, ' : 'Perfect, '}Omen of Greater Exaltation)`;
++    const besides = [...(action.catalyst ? [catalystName(action.catalyst), omenLabel(CATALYSING_OMEN)] : []), ...(action.side ? [action.side === 'prefix' ? 'Sinistral' : 'Dextral'] : [])];
++    return `Exalt (${[...(action.strength === 'base' ? [] : [action.strength === 'greater' ? 'Greater' : 'Perfect']), ...besides, 'Omen of Greater Exaltation'].join(', ')})`;
+   }
+   if (action.currency === 'annul') {
+     if (action.light) return 'Annul (Omen of Light)';
+@@ -749,7 +750,7 @@ const assumedFromOf = (pool: boolean, desecrate: boolean): Exclude<AssumedFrom,
+ 
+ /** Whether a plan plays a catalysed Exalt, whose boost is an estimate (`CATALYST_TIMES`). */
+ const playsCatalyst = (actions: Iterable<McAction>): boolean =>
+-  [...actions].some((a) => a.currency === 'exalt' && a.catalyst !== undefined);
++  [...actions].some((a) => (a.currency === 'exalt' || a.currency === 'greater-exalt') && a.catalyst !== undefined);
+ 
+ /** Whether a plan uses a bone on the Mark of the Abyssal Lord, whose lowest level is an estimate (`MARK_FLOOR_SHARE`). */
+ const playsMark = (actions: Iterable<McAction>): boolean =>
