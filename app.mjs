@@ -23,6 +23,7 @@ const LONGEST = 100_000; // bytes in one request
 const SAVES_WITHIN = 5_000; // packing the plan of six affixes takes half a second
 const OPENS = 45_000; // ms it gets to start. The first time on a PC its virus scanner reads every file, and here it takes about 1 second
 const STARTING = 90_000; // ms another double-click waits for the first one, which may be getting a newer planner too
+const UNREAD = "I can't read what you copied. Press Ctrl+V instead.";
 const ANSWER_WITHIN = 1_000; // a solve takes longer, and the page hears how it goes anyway
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.woff2': 'font/woff2' };
 const SAFE = {
@@ -56,9 +57,10 @@ async function bodyOf(request) {
 
 /**
  * The server for the windows, not listening yet. `open(url)` shows a page in his own browser, and `emptied(yes)` is told when the last window goes and
- * when one comes. `did` is told what he does, `watch` what the page then gets, and `report` makes a report and gives back where it is. The check passes its own of them.
+ * when one comes. `did` is told what he does, `watch` what the page then gets, `report` makes a report and gives back where it is, and `copied` reads what he
+ * copied. The check passes its own of them.
  */
-export function windowsOf(desk, { key = randomUUID(), open, emptied = () => {}, log = noted, did = () => {}, watch = () => {}, report }) {
+export function windowsOf(desk, { key = randomUUID(), open, emptied = () => {}, log = noted, did = () => {}, watch = () => {}, report, copied }) {
   const files = pages();
   const live = new Set();
   const links = new Map(); // for his own browser: each works once, so the key stays in here
@@ -85,11 +87,16 @@ export function windowsOf(desk, { key = randomUUID(), open, emptied = () => {}, 
     links.set(once, link);
     open(`/go/${once}`);
   };
+  /** What he copied, for one click where Edge wouldn't say. The log has how long it is, and not what it says. */
+  const copy = async () => {
+    try { const text = await copied(); did('copied', { letters: text.length }); return { text }; } catch (e) { did('copied', { failed: e.message }); return { error: UNREAD }; }
+  };
   const act = async (request) => {
     const { what, given } = await bodyOf(request);
     if (what === 'hello') return {}; // a second double-click asks whether this one is still running
     did(what, given);
     if (what === 'buy') { buy(); return {}; }
+    if (what === 'copied') return copy();
     if (what === 'broke') return {}; // the page itself, and that's only for the log
     if (what === 'report' && report) return { said: `There's a report in the planner's folder, which just opened: ${await report()}. Look through it if you like, and send it to whoever sent you the planner.` };
     const doing = desk.do(what, given).then(() => ({}), (e) => { const isPlain = e.constructor === Error; if (isPlain) did('said', { error: e.message }); else log(e); return { error: forHim(isPlain ? e.message : 'Something broke in the planner. What broke is in .cache/app.log.') }; });
@@ -126,13 +133,13 @@ export const listen = (server, port = PORT) => new Promise((resolve, reject) => 
 
 // ---- The program behind the windows
 async function serve(isNew) {
-  const [{ Desk }, { catchUp }, log] = await Promise.all([import('./desk.mjs'), import('./saves.mjs'), import('./log.mjs')]); // only here, so that the program that gets a newer planner has loaded none of it
+  const [{ Desk }, { catchUp }, log, { copied }] = await Promise.all([import('./desk.mjs'), import('./saves.mjs'), import('./log.mjs'), import('./clip.mjs')]); // only here, so that the program that gets a newer planner has loaded none of it
   log.write(`Started. ${log.about()}`);
   catchUp();
   let timer;
   const stopIn = (ms) => { clearTimeout(timer); timer = ms && setTimeout(async () => { windows.stop(); await Promise.race([desk.close(), after(SAVES_WITHIN)]); process.exit(); }, ms); };
   const desk = new Desk({ log: noted, isNew, changed: () => windows.changed(), going: (...far) => windows.going(...far) });
-  const windows = windowsOf(desk, { open: (path) => inBrowser(`http://${HERE}:${port}${path}`), emptied: (yes) => stopIn(yes ? EMPTY : 0), did: (...what) => log.write(log.didLine(...what)), watch: log.watcher(), report: () => report() });
+  const windows = windowsOf(desk, { open: (path) => inBrowser(`http://${HERE}:${port}${path}`), emptied: (yes) => stopIn(yes ? EMPTY : 0), did: (...what) => log.write(log.didLine(...what)), watch: log.watcher(), report: () => report(), copied: () => copied() });
   const port = await listen(windows.server);
   mkdirSync(cached('.'), { recursive: true });
   writeFileSync(RUNNING, JSON.stringify({ port, key: windows.key, program: process.pid }));

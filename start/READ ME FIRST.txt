@@ -20,7 +20,7 @@ TO USE IT
 
 Copy an item in game with Ctrl+C, or on poe.ninja. Press Ctrl+V in the planner, and type what a white base costs you.
 Hover over anything to see what it means.
-If Edge asks whether the planner may see what you copied, either answer is fine. Ctrl+V always works.
+If Edge asks whether the planner may see what you copied, either answer is fine. Ctrl+V always works, and so does a click on Paste item.
 
 "Quick" gives the plan soonest. Five or six affixes can take minutes and about 4 GB of memory.
 With 8 GB in your PC, use Quick for those and close the game while it works.

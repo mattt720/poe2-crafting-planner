@@ -1,4 +1,5 @@
 // Keeps one connection to the program open, draws whatever it says is on the desk, and sends back what he clicks, types and pastes.
+import { copiedFor } from './clip.js';
 import { drawBasesAs, el, moveOn, timeFrom } from './draw.js';
 import { marketPage } from './market.js';
 import { vaalPage } from './vaal.js';
@@ -23,23 +24,30 @@ const [nav, main, foot] = ['nav', 'main', 'foot'].map((id) => document.getElemen
 let [state, problem, said, gone, cardFrom, barFrom] = [undefined, undefined, undefined, false, 0, -Infinity];
 let [pressed, waits] = [false, false]; // while a button is held down, because a redraw would take it from under the mouse and lose the click
 let drawing = false; // while the page is being replaced, which takes the focus from the box he's in
+let acts = 0; // how many things he's done here, clicks on a paste too
 let working; // which page it's working for, or was until he did something else
 const typed = new Map(); // what's in each box, so that a redraw doesn't lose it
 const kept = new Map();
 const clearOrbs = () => { for (const name of [...kept.keys()]) if (name.startsWith('in ')) kept.delete(name); };
 const local = { get: (name) => kept.get(name), set: (name, value) => { kept.set(name, value); draw(); } };
 
-/** Asks the program for something. What's wrong with the asking goes above the page. */
+/** Asks the program for something, and gives back its answer. */
+async function ask(what, given) {
+  const answer = await fetch('/do', { method: 'POST', headers: { 'x-key': KEY, 'content-type': 'application/json' }, body: JSON.stringify({ what, given }) });
+  return answer.status === 403 ? { error: 'This window is from an earlier run. Close it and open the planner again.' } : answer.json();
+}
+/** The same for what changes the page. What's wrong with the asking goes above it. */
 async function send(what, given = {}) {
   if ((['pick', 'back', 'step'].includes(what) || given.does === 'land' || given.does === 'affix' || given.does === 'narrow') && performance.now() - cardFrom < SETTLES) return; // the second click of a double one lands on the next card
   if (what === 'reset' || what === 'undo') { if (performance.now() - barFrom < SETTLES) return; barFrom = performance.now(); } // and here on the button that takes its place
+  acts += 1;
+  document.body.classList.remove('reading'); // whatever it was reading is dropped
   working = undefined;
   if (AFRESH.includes(what)) { typed.clear(); for (const name of ['pricing', 'spending']) kept.delete(name); }
   if (OTHERS.includes(what)) clearOrbs();
   if (FINISHED.includes(what)) for (const name of ['worth', 'good', 'orb']) { typed.delete(`vaal ${name}`); kept.delete(`in vaal ${name}`); }
   try {
-    const answer = await fetch('/do', { method: 'POST', headers: { 'x-key': KEY, 'content-type': 'application/json' }, body: JSON.stringify({ what, given }) });
-    const { error, said: news } = answer.status === 403 ? { error: 'This window is from an earlier run. Close it and open the planner again.' } : await answer.json();
+    const { error, said: news } = await ask(what, given);
     if (error !== problem || news !== said) { [problem, said] = [error, news]; draw(); }
   } catch { gone = true; draw(); }
 }
@@ -66,9 +74,11 @@ field.clear = (name) => typed.delete(name);
 const isItem = (text) => /^\s*(Item Class|Rarity):/m.test(text);
 const pasteText = (text) => { document.activeElement?.blur(); typed.delete('used'); if (state.craft.item) { typed.delete('base'); if (state.view !== 'continue') clearOrbs(); } return send(state.view === 'continue' && !state.resume.crafts.length ? 'read' : PASTES[state.view], { text }); }; // with no target yet, that's what it is
 async function paste() {
-  let text;
-  try { text = await navigator.clipboard.readText(); } catch { problem = "The window isn't allowed to read what you copied. Press Ctrl+V instead."; draw(); return; }
-  await pasteText(text);
+  acts += 1;
+  let got;
+  document.body.classList.add('reading');
+  try { got = await copiedFor(ask, () => acts); } catch { gone = true; draw(); return; } finally { document.body.classList.remove('reading'); }
+  if (got.error) { problem = got.error; draw(); } else if (got.text !== undefined) await pasteText(got.text);
 }
 document.addEventListener('paste', (e) => {
   const text = e.clipboardData.getData('text');

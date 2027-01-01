@@ -1,8 +1,8 @@
 // The pages, each drawn from what the program says is on the desk. `send` asks it for something, and `field` is a box that keeps what's typed in it.
+import { PASTE } from './clip.js';
 import { wholePlan } from './whole.js';
 import { base, clock, cross, el, farBar, fold, icon, itemBox, money, moveLine, stepNext, tick, warning } from './draw.js';
 
-const PASTE = 'Press Ctrl+Alt+C on the item in game, then click here or press Ctrl+V.';
 const COPY = 'Copy an item in game or on poe.ninja, then click here or press Ctrl+V.';
 export const title = (text) => el('h1', { class: 'hidden' }, text);
 const picks = (chosen, choices, pick, more = '') => el('div', { class: `picks ${more}` }, choices.map(([value, name, tip, side]) => el('button', { type: 'button', 'aria-pressed': String(value === chosen), tip, side, on: { click: () => pick(value) } }, name)));
@@ -158,7 +158,7 @@ function result({ chance, share, brings, tell, about, good, finished, vague, cha
     el('span', { class: 'words' }, brings.map((b) => el('span', { class: colourOf(b), 'data-line': '1', tip: b.tip }, b.text)), tell && el('small', { tip: about }, tell)),
     el('span', { tip: changeTip, side: 'r' }, change && money(change, change.sign === '−' ? 'gain' : 'loss')), stepNext(finished ? undefined : next));
 }
-function card({ number, lead, asks, name, plus, note, about, icons, cost, repeats, lines, results, rest }, { send, field }) {
+function card({ number, lead, asks, name, plus, note, about, icons, cost, repeats, lines, results, rest }, { send, field, paste }) {
   const used = () => field.of('used');
   const all = results.map((r, i) => [r, i]);
   const inOrder = [...all.filter(([r]) => r.good), ...all.filter(([r]) => !r.good)]; // what he wants first
@@ -167,7 +167,7 @@ function card({ number, lead, asks, name, plus, note, about, icons, cost, repeat
     lines.length > 0 && el('ul', { class: 'counts' }, lines.map((l) => el('li', { tip: l.tip, tabindex: 0 }, l.text))),
     asks && el('h3', { tip: repeats ? 'Use it again until one of these happens. Then click it.' : 'Click it, and the next move is there.' }, asks),
     el('div', { class: 'results' }, inOrder.map(([r, i]) => result(r, () => { send('pick', { result: i, card: number, used: used() }); field.clear('used'); }))),
-    rest && el('div', { class: 'rest', tip: 'Rarer results. Paste the item to go on from one.' }, `${rest} something else: paste it`));
+    rest && el('button', { type: 'button', class: 'rest', tip: `Rarer results. Paste the item to go on from one.\n${PASTE}`, side: 'up', on: { click: paste } }, `${rest} something else: `, el('u', {}, 'paste it')));
 }
 /** After a click on Whole plan more than one move can be right: which it is hangs on what else is on the item. */
 function whichPart({ stages, number }, { send, paste }) {
@@ -269,7 +269,7 @@ export function continuePage({ resume }, tools) {
       missing.length > 0 && el('div', { class: 'missing', tip: 'On your target, not on your item yet.' }, el('span', { class: 'dim' }, 'Missing'), el('span', { class: 'words loss' }, missing.map((m) => el('span', { 'data-line': '1' }, m)))),
       item && prices.map((p) => priceRow(p, tools)), needs.map((name) => priceRow({ name, unit: name === 'base' ? undefined : 'chaos', old: true, isAsked: true, tip: name === 'base' ? 'What one clean base costs you.' : "The plan needs this and there's no price for it right now." }, tools)),
       item && found?.unpriced?.map((name) => priceRow({ name, unit: 'chaos', tip: "Left out, because it has no price right now. Type one and it's planned again." }, tools)),
-      (item || error) && el('button', { type: 'button', class: 'plain', tip: 'Clears this one so you can paste another.', side: 'up', on: { click: () => send('clear') } }, 'Paste another')),
+      item && el('button', { type: 'button', class: 'plain', tip: `${PASTE}\nIt takes the place of this one.`, side: 'up', on: { click: paste } }, 'Paste another')),
     (since || found) && el('div', { 'data-wide': '3' }, since ? working('resume', resume, () => send('clear')) : routes(found, send)))];
 }
 
