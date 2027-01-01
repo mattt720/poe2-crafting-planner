@@ -32,10 +32,10 @@ export function priceBox(name, { n, unit } = {}, { lead, tip, side, asking, old,
 /** What's in it now, typed or not, the same way. */
 priceBox.of = (name, typed = {}, tools) => inUnit(tools.field.of(name, typed.n), unitOf(name, typed, tools));
 
-/** What a line could be, or which level the item is, where the text doesn't say. */
-export function askBox({ lines, noLevel, level }, place, { send, field }) {
+/** What a line could be, or which level the item is, where the text doesn't say. And whether a `lower` tier will do, where his item can't roll what he wants. */
+export function askBox({ lines, noLevel, lower }, place, { send, field }) {
   const choose = (what) => send('choose', { place, ...what });
-  if (level) return el('button', { type: 'button', class: 'plain asked', tip: 'Your item has another item level, so other tiers can roll. The rest of the craft is planned again for it.', on: { click: () => choose({ level }) } }, `Plan it at item level ${level}?`);
+  if (lower) return el('div', { class: 'asks' }, el('span', { class: 'words', tip: 'Your target needs a better tier than this base can roll.' }, `Item level ${lower.level} can't roll all you want.`), el('button', { type: 'button', class: 'plain asked', tip: `Plans this one for the best it can roll. Your saved craft stays as it is.\nUsing bases like this every time? Set Item level on Craft to ${lower.level} and it won't ask.`, on: { click: () => choose({ lower: true }) } }, `Take ${lower.says.join(' and ')}`));
   return el('div', { class: 'asks' },
     lines.map(({ key, line, options }) => [el('span', { class: 'words', tip: 'This line could be more than one thing. Hold Alt on the item in game to see which.' }, line), el('div', { class: 'picks' }, options.map(({ says }, option) => el('button', { type: 'button', tip: 'Reads that line as this one.', on: { click: () => choose({ line: key, option }) } }, says)))]),
     noLevel && row('Item level', "The text doesn't say. 82 lets every tier roll.", el('span', { class: 'box asking' }, field('level', { value: 82, label: 'Item level', enter: (value) => choose({ level: value }) }), el('button', { type: 'button', class: 'plain', tip: 'Reads the item at that level.', on: { click: () => choose({ level: field.of('level', 82) }) } }, 'OK'))));
@@ -54,27 +54,31 @@ const anewButton = (send, kind = 'plain old') => el('button', { type: 'button', 
 
 // ---- Craft
 const BUDGET = 'The most you want to spend, bad luck included.\n80% of crafts finish under it.';
-/** The item level a white base needs, which looks for one. */
-const whiteLevel = ({ levels, link }, send) => { const [name, says] = levels ? [`ilvl ${levels}`, 'The item level it needs. At another one other tiers can roll, or other bones work.'] : ['Any ilvl', 'The same can roll at every item level.']; return link ? el('button', { type: 'button', class: 'edit level', tip: `${says}\nClick to look for a white one on trade.`, on: { click: () => send('buy') } }, name) : el('small', { class: 'level', tip: says }, name); };
+const LEVEL = 'The item level of the bases you use.\nOn a lower one the best tiers can\'t roll, and the sliders follow.';
+/** The item levels where a white base is as good or better, which looks for one. */
+const whiteLevel = ({ levels, link }, send) => { const [name, says] = levels ? [`Find ${levels}`, 'On these, what you want is as easy to get as on yours, or easier.'] : ['Find one', 'The same can roll at every item level.']; return link ? el('button', { type: 'button', class: 'edit level', tip: `${says}\nClick to look for a white one on trade.`, on: { click: () => send('buy') } }, name) : el('small', { class: 'level', tip: says }, name); };
 export function craftPage({ craft }, tools) {
   const { send, field, paste } = tools;
-  const { item, asks, error, settings, white, base, baseIn, baseAge, budget, budgetIn, needs } = craft;
+  const { item, asks, error, settings, white, lower, base, baseIn = 'chaos', baseAge, budget, budgetIn, needs } = craft;
   const [paid, most] = [{ n: base, unit: baseIn }, { n: budget, unit: budgetIn }];
+  const setLevel = (level) => send('level', { level });
   const isOld = baseAge?.old && field.of('base', base) === base;
-  const close = settings.how === 'close';
+  const [close, isExact] = ['close', 'exact'].map((how) => settings.how === how);
   const priced = () => ready && send('solve', { base: priceBox.of('base', paid, tools), budget: close ? priceBox.of('budget', most, tools) : undefined, prices: Object.fromEntries(needs.map((name) => [name, field.of(`price ${name}`)])) });
-  const each = settings.how === 'exact' ? '' : '\nThat is for one version, and this prices several.';
+  const each = isExact ? '' : '\nThat is for one version, and this prices several.';
   const ready = item && Number(field.of('base', base)) > 0 && (!close || Number(field.of('budget', budget)) > 0) && needs.every((name) => Number(field.of(`price ${name}`)) > 0);
   return [title('Craft'), el('div', { class: 'craft' },
-    el('div', { class: 'stack tight' }, item ? itemBox(item, (name) => send('lock', { name }), (name) => send('any', { name })) : !asks && blank(paste, COPY, 'Ctrl+C'), asks && askBox(asks, 'craft', tools), wrong(error), (item || asks || error) && pasteButton(paste, COPY)),
+    el('div', { class: 'stack tight' }, item ? itemBox(item, (name) => send('lock', { name }), (name) => send('any', { name }), undefined, (name, tier) => send('tier', { name, tier })) : !asks && blank(paste, COPY, 'Ctrl+C'), asks && askBox(asks, 'craft', tools), wrong(error), lower && picks(lower.now, [isExact ? ['copied', 'As copied', 'Puts every slider back.'] : ['copied', 'Up to 2 lower', 'Puts every slider back: two tiers under what you copied.\nA locked one stays as copied.'], ['lower', 'T2 at worst', 'Takes T2 of everything you copied at T1.\nT1 still counts when it lands.', 'r']], (to) => send('tiers', { tier: to === 'lower' ? 2 : undefined }), 'wide'), (item || asks || error) && pasteButton(paste, COPY)),
     el('div', { class: 'stack' },
-      picks(settings.how, [['exact', '1:1', 'Exactly what you pasted, less what you crossed off.'], ['close', 'Closest match', 'The closest item I can find under your budget.'], ['value', 'Cost / value', 'The most item for the least money.', 'r']], (how) => send('settings', { how }), 'wide'),
+      picks(settings.how, [['exact', '1:1', 'Everything you pasted, at your tiers or better, less what you crossed off.'], ['close', 'Closest match', 'The closest item I can find under your budget.'], ['value', 'Cost / value', 'The most item for the least money.', 'r']], (how) => send('settings', { how }), 'wide'),
       close && row('Budget', BUDGET, priceBox('budget', most, { tip: BUDGET, asking: item && !(field.of('budget', budget) > 0), label: 'Budget', live: true, enter: priced }, tools)),
-      row(['White base', white && whiteLevel(white, send)], ['What one clean base costs you.', isOld && baseAge.says].filter(Boolean).join('\n'), priceBox('base', paid, { asking: item && (isOld || !(field.of('base', base) > 0)), label: 'White base', live: true, enter: priced }, tools)),
+      white && row('Item level', LEVEL, el('div', { class: 'beside' }, el('span', { class: 'box', tip: LEVEL }, field('item level', { value: white.level, label: 'Item level of your bases', enter: setLevel, leave: setLevel })), whiteLevel(white, send))), // that isn't in the box, or a click on it would leave what he typed unsaid
+      white?.easier && el('div', { class: 'set below' }, el('span', { tip: 'From there on better tiers of what you want can land too, and they count.\nIt can cost a lot less to craft. Plan both if you\'re not sure.' }, `Easier from item level ${white.easier}`)),
+      row('White base', ['What one clean base costs you.', isOld && baseAge.says].filter(Boolean).join('\n'), priceBox('base', paid, { asking: item && (isOld || !(field.of('base', base) > 0)), label: 'White base', live: true, enter: priced }, tools)),
       needs.map((name) => row(name, "The plan needs this and there's no price for it right now.", el('label', { class: 'box asking' }, field(`price ${name}`, { label: `${name} in chaos`, live: true, enter: priced }), orb('chaos')))),
       row('Dead fractures', "A fractured affix you didn't want, stuck on the item for good. Often cheaper.", el('div', { class: 'half' }, picks(settings.dead, [['ok', 'OK', 'Fine. Take the cheapest route.'], ['no', 'No', 'Never. The item has to be clean.']], (dead) => send('settings', { dead })))),
       row('Speed', 'How long the planner thinks.', picks(settings.speed, [['quick', 'Quick', `Steps and cost only.\nAbout 30 seconds for 4 affixes, minutes for 6.${each}`], ['normal', 'Normal', `Adds how far off the cost could be.\n1 to 2 minutes for 4 affixes.${each}`, 'r'], ['full', 'Full', 'Tries every guess, with no time limit.\nMany minutes for 5 or 6 affixes.', 'r']], (speed) => send('settings', { speed }))),
-      el('button', { type: 'button', class: 'main', disabled: !ready, tip: ready ? (settings.how === 'exact' ? 'Works out the cheapest way to make it.' : 'Prices this item and the lesser versions of it.') : item ? 'Fill in the prices first.' : 'Paste an item first.', side: 'up', on: { click: priced } }, 'Craft'),
+      el('button', { type: 'button', class: 'main', disabled: !ready, tip: ready ? (isExact ? 'Works out the cheapest way to make it.' : 'Prices this item and the lesser versions of it.') : item ? 'Fill in the prices first.' : 'Paste an item first.', side: 'up', on: { click: priced } }, 'Craft'),
       item && el('button', { type: 'button', class: 'plain', tip: 'Skips the plan for a new one.\nPaste the one you have next, and it finds the way on from there.', side: 'up', on: { click: () => send('halfway', { base: priceBox.of('base', paid, tools) }) } }, "I've already started one")))];
 }
 
@@ -92,7 +96,7 @@ function figures({ avg, most, bound, tip, marks, dead, of, sells, sellsIn, typed
     figure('Sells', SELLS(typed), priceBox(`sells ${of}`, { n: sells, unit: sellsIn }, { old: typed?.old, label: 'Sells for,', atOnce: true, enter: keep, leave: keep }, tools)),
     profit && figure('Profit', 'What it sells for, less the average cost.', makes(profit)));
 }
-const buyButton = (avg, send) => el('button', { type: 'button', class: 'plain', side: 'up', tip: `Looks for one on the trade site. If it's listed under ${avg.n} ${avg.unit}, buy it instead.`, on: { click: () => send('buy') } }, 'Look for one on trade');
+const buyButton = ({ avg, asGood }, send) => el('button', { type: 'button', class: 'plain', side: 'up', tip: `${asGood ? `Looks for this version, or another mix that's as good: ${asGood.locked ? `what you locked, and any ${asGood.least} of the other ${asGood.of}` : `any ${asGood.least} of the ${asGood.of} you want`}.` : 'Looks for one on the trade site.'} If it's listed under ${avg.n} ${avg.unit}, buy it instead.`, on: { click: () => send('buy') } }, asGood ? 'Look for one as good on trade' : 'Look for one on trade');
 /** What one item takes. Without a `craft` to plan again, nothing in it can be changed. */
 const FROM_THERE = 'What it takes on average from the item you pasted on Continue, in whole ones.';
 function materials({ materials: { rows, seldom = [], total }, unpriced, own = [], whole = true }, craft, { send, field, local }) {
@@ -138,7 +142,7 @@ export function versionsPage({ versions, craft }, tools) {
   const change = el('button', { type: 'button', class: 'plain push', tip: 'Back to your item and settings.', side: 'up', on: { click: () => send('see', { view: 'craft' }) } }, 'Change');
   return [title('Versions'), el('div', { class: 'columns' },
     el('div', { class: 'stack tight', 'data-wide': '1' }, itemBox(avg ? versions : versions.item ?? craft.item), change),
-    el('div', { class: 'stack', 'data-wide': '1' }, !avg && since && working('versions', versions, () => send('stop')), wrong(error), past && [past.avg && pastFigures(past), begun && goOn(begun, send), anewButton(send, 'main push')], avg && [picker, over && el('div', { class: 'amber', tip: over }, 'Over budget'), figures(versions, tools), steps, rest && el('div', { class: rest.amber ? 'amber' : 'dim', tip: rest.tip }, rest.text), still(versions, send), old && !since && anewButton(send), begun && goOn(begun, send), buyButton(avg, send), el('button', { type: 'button', class: 'main push', tip: 'Start this, one move at a time.', side: 'up', on: { click: () => send('start') } }, 'Craft')]),
+    el('div', { class: 'stack', 'data-wide': '1' }, !avg && since && working('versions', versions, () => send('stop')), wrong(error), past && [past.avg && pastFigures(past), begun && goOn(begun, send), anewButton(send, 'main push')], avg && [picker, over && el('div', { class: 'amber', tip: over }, 'Over budget'), figures(versions, tools), steps, rest && el('div', { class: rest.amber ? 'amber' : 'dim', tip: rest.tip }, rest.text), still(versions, send), old && !since && anewButton(send), begun && goOn(begun, send), buyButton(versions, send), el('button', { type: 'button', class: 'main push', tip: 'Start this, one move at a time.', side: 'up', on: { click: () => send('start') } }, 'Craft')]),
     avg && el('div', { 'data-wide': '1' }, materials(versions, craft, tools)))];
 }
 
@@ -200,9 +204,9 @@ const OLD_PLAN = 'The planner has changed since it made this one, so its odds an
 const LOOKS = [['step', 'One step', 'One move at a time, with everything that can come of it.'], ['plan', 'Whole plan', 'Every stage at once. Click what landed, or paste your item.']];
 export function movePage({ move }, tools) {
   const { paste, send, field } = tools;
-  const { name, rarity, rows, card: now, finished, waiting, error, asks, since, anew, old, outdated, allowed, planned, whole, back, number, trail, look, single, mixed } = move;
+  const { name, rarity, rows, card: now, finished, waiting, error, asks, since, anew, old, outdated, allowed, planned, whole, back, number, trail, look, single, mixed, level } = move;
   const isPlan = look === 'plan' && !finished && !waiting && !since && !single;
-  const why = anew ? "It's being worked out again at today's prices." : "The plan never meets an item like this one, so it's being planned again from here.";
+  const why = anew ? "It's being worked out again at today's prices." : level ? 'Your item has another item level, so other tiers can roll. The rest of the craft is planned again for it.' : "The plan never meets an item like this one, so it's being planned again from here.";
   const about = `The item in your hand.${allowed ? '\nIt has a dead fracture already, so this plan allows them.' : ''}`;
   const all = sums({ ...move, toGo: since ? undefined : move.toGo }, tools);
   const landed = (is, on) => { field.clear('used'); send('whole', { does: 'affix', is, on, card: number }); };
@@ -210,7 +214,7 @@ export function movePage({ move }, tools) {
     el('div', { class: 'stack tight', 'data-wide': '1' }, rows && itemBox({ name, rarity, about, rows }, undefined, undefined, isPlan ? landed : undefined), el('div', { class: 'acts' }, !waiting && !now?.closed && pasteButton(paste, `${PASTE} Or just click what you got.`, undefined, 'main'),
       back && el('button', { type: 'button', class: 'plain', tip: 'Takes back your last click, and what it added to Spent.', side: 'up', on: { click: () => { tools.field.clear('used'); send('back', { card: number }); } } }, 'Back'),
       planned && el('button', { type: 'button', class: 'plain', tip: whole ? 'What the whole craft uses on average.' : FROM_THERE, side: 'up', on: { click: () => send('see', { view: 'materials' }) } }, 'Materials')), outdated && !finished && el('div', { class: 'amber', tip: OLD_PLAN }, 'Old plan'), (old || outdated) && !finished && !since && anewButton(send), all),
-    el('div', { class: 'stack', 'data-wide': '2' }, wrong(error), asks && askBox(asks, 'move', tools), since ? working('move', move, () => send('stop'), why, 'Stops, and goes back to the move you were on.') : finished ? done(move, tools) : waiting ? !asks && blank(paste, `What comes next hangs on what landed. ${PASTE}`, 'Ctrl+Alt+C') : isPlan ? wholePlan(move, tools) : mixed ? whichPart(move, tools) : now && card(now, tools)))];
+    el('div', { class: 'stack', 'data-wide': '2' }, wrong(error), asks && !since && askBox(asks, 'move', tools), since ? [level && el('div', { class: 'dim', tip: why }, `Planning it for item level ${level}`), working('move', move, () => send('stop'), why, 'Stops, and goes back to the move you were on.')] : finished ? done(move, tools) : waiting ? !asks && blank(paste, `What comes next hangs on what landed. ${PASTE}`, 'Ctrl+Alt+C') : isPlan ? wholePlan(move, tools) : mixed ? whichPart(move, tools) : now && card(now, tools)))];
 }
 
 // ---- Continue
@@ -240,7 +244,7 @@ const priceRow = ({ name, price, unit, old, tip, isAsked }, tools) => {
   const { send, field } = tools;
   const enter = (value) => send('price', { name, price: value });
   const leave = isAsked && enter; // nothing's solved without it, so there's nothing to wait with
-  return el('div', { class: 'low' }, name === 'base' ? row('White base', tip, priceBox('his base', { n: price, unit }, { asking: old, label: 'White base', enter, leave }, tools))
+  return el('div', { class: 'low' }, name === 'base' ? row('White base', tip, priceBox('his base', { n: price, unit: unit ?? 'chaos' }, { asking: old, label: 'White base', enter, leave }, tools))
     : row(name, tip, el('label', { class: `box${old ? ' asking' : ''}` }, field(`his ${name}`, { value: price, label: `${name} in chaos`, enter, leave }), orb(unit))));
 };
 

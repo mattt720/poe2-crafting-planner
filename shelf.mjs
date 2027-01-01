@@ -1,6 +1,6 @@
 // Keeps the plans of his crafts on disk beside them, one after another and without anything waiting for it, and opens them again.
 import { isOutdated, packSolved, unpackSolved, unsqueeze } from './packed.mjs';
-import { byItself } from './plans.mjs';
+import { askedOf, byItself } from './plans.mjs';
 import { keepPart, partOf, savedCrafts } from './saves.mjs';
 import { walkAgain } from './solve.mjs';
 import { doneAhead, markOf, stepsAgain, wentTo } from './trail.mjs';
@@ -46,9 +46,10 @@ export class Shelf {
    * What's kept of a craft: its `plan`, and the move he was on `now` if there's one to go back to. `walks` are all it opened to find out. `news` is what's newer
    * than the plans, and `draw` makes a page of what's on the desk with that in place, to see whether it can be.
    */
-  left(craft, { league, news, draw }) {
+  left(craft, { league, news, draw, data }) {
+    const asked = askedOf(craft, data);
     const newer = news && { patch: news.patch, warnings: [news.patch.warning, ...news.moved].filter(Boolean), unsure: news.unsure };
-    const [plan, held, other] = ['plan', 'held', 'other'].map((part) => { const open = this.open(craft.id, part, league); return open && byItself({ ...open, facts: { ...open.facts, ...newer } }); });
+    const [plan, held, other] = ['plan', 'held', 'other'].map((part) => { const open = this.open(craft.id, part, league); return open && byItself({ ...open, facts: { ...open.facts, ...newer } }, asked); });
     return { plan: isOutdated(plan) ? undefined : plan, now: this.#now(craft, { plan, held, other }, draw), walks: [plan, held, other].flatMap((p) => p?.walk ?? []) };
   }
   /** The move he was on. Where he's part of the way through, that's also by an earlier planner's plan, and the page says so: what's in his hand can have a closed mark on it, and then there's no pasting it. */

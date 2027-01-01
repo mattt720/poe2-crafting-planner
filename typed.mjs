@@ -72,9 +72,10 @@ export function typedPrice(name, price, names) {
   return [name, `${chaos}c`];
 }
 
-/** What he's said about a paste so far, with one more thing: what a line is, or which level the item is. */
-export function moreChoices(asks, choices, { line, option, level }) {
+/** What he's said about a paste so far, with one more thing: what a line is, which level the item is, or that a `lower` tier will do on it. */
+export function moreChoices(asks, choices, { line, option, level, lower }) {
   if (!asks) throw new Error('There was nothing to choose.');
+  if (lower) return { ...choices, lower: true };
   return level === undefined ? withChoice(choices, asks.lines.find((l) => l.key === line)?.options[option]?.choose ?? {}) : { ...choices, level: numberFrom(level, 'The item level', 1) };
 }
 

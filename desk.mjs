@@ -4,15 +4,17 @@ import { isDeepStrictEqual } from 'node:util';
 import { choicesFor, climb, Costed, craftOf, withAny } from './climb.mjs';
 import { cost, engineFile, readGiven, roomOn } from './craft.mjs';
 import { inTurn, liveFeeds, readFeeds } from './feeds.mjs';
-import { aboutOf, askedAgain, craftOf as craftKept, ended, figuresOf, finishedItem, fitting, hisOwn, isBegun, isClosed, isCostAsIn, isForWhite, isPlan, isUncounted, nameOf, otherBase, planIn, quickly, startedOf, unless, unplanned, walksOf, withSells, worthOf } from './plans.mjs';
-import { heldItem, modNamed, readItem, readTarget, readWhite, rollsAlike } from './read.mjs';
+import { aboutOf, askedAgain, craftOf as craftKept, ended, figuresOf, finishedItem, fitting, hisOwn, isBegun, isClosed, isCostAsIn, isForWhite, isPlan, isUncounted, nameOf, isPlanFor, otherBase, planIn, quickly, startedOf, unless, unplanned, walksOf, withSells, worthOf } from './plans.mjs';
+import { heldItem, modNamed, readItem, readTarget, readWhite } from './read.mjs';
 import { isOutdated, squeeze, stamp } from './packed.mjs';
 import { bringBack, isSame, keepPart, keepSale, partOf, putBack, remove, save, savedCrafts, saveOver, setAside } from './saves.mjs';
 import { Shelf } from './shelf.mjs';
 import { shownOf } from './shown.mjs';
-import { gameData } from './solve.mjs';
+import { gameData, modLabel } from './solve.mjs';
 import { Followed, inClimb } from './progress.mjs';
 import { SOON, solvedFor, SPEEDS, URGENT } from './speeds.mjs';
+import { asGoodLink } from './trade.mjs';
+import { askedFor, holdsAt, levelFor, loweredTo, modsOn, tiersOf, withAll, withLevel, withOpen, withTier } from './tiers.mjs';
 import { canGoBack, clickedOn, doneAhead, fittedTo, isOurs, isShut, markOf, NEW_BASE, PASTED, placeOf, plainSteps, plansBeside, relisted, replanned, stepOn, stepsFrom, wentBack, wentTo } from './trail.mjs';
 import { Trends } from './trends.mjs';
 import { amountFrom, basePrice, divOf, isPlain, isText, moreChoices, numberFrom, oneOf, readAs, repriced, saleOf, saleOver, sellsFrom, sellsLike, today, typedPrice, written } from './typed.mjs';
@@ -91,10 +93,13 @@ export class Desk {
     trend: (desk, given) => desk.#trends.set(given, desk.#state.market),
     sellsFor: (desk, { id, div }) => { desk.#trends.sells(desk.#saved(id), div, desk.#state.market); },
     read: (desk, { text }) => desk.#read(text, {}),
-    choose: (desk, { place, line, option, level }) => desk.#choose(oneOf(place, ['craft', 'move', 'resume', 'vaal'], 'place'), { line, option, level }),
+    choose: (desk, { place, ...what }) => desk.#choose(oneOf(place, ['craft', 'move', 'resume', 'vaal'], 'place'), what),
     settings: (desk, { how, speed, dead }) => { const { settings, mine } = desk.#state.craft; const now = { how: oneOf(how ?? settings.how, HOW, 'way to ask'), speed: oneOf(speed ?? settings.speed, SPEEDS, 'speed'), dead: oneOf(dead ?? settings.dead, DEAD, 'setting') }; desk.#in('craft', { settings: now, mine: mine && { ...mine, ...(how && { how }), ...(speed && { speed }), ...(dead && { dead }) } }); },
     lock: (desk, { name }) => { const { given, locks, any } = desk.#state.craft; oneOf(name, Object.keys(given?.want ?? {}).filter((n) => !any.includes(n)), 'affix'); desk.#in('craft', { locks: locks.includes(name) ? locks.filter((n) => n !== name) : [...locks, name] }); },
     any: (desk, { name }) => desk.#leaveOpen(name),
+    tier: (desk, { name, tier }) => desk.#ask((craft, modOf) => withTier(craft, oneOf(name, Object.keys(craft.given.want), 'affix'), tier, modOf)),
+    tiers: (desk, { tier }) => desk.#ask((craft, modOf) => withAll(craft, tier, modOf)),
+    level: (desk, { level }) => desk.#ask((craft, modOf) => withLevel(craft, numberFrom(level, 'The item level', 1), modOf)),
     solve: (desk, { base, prices, budget }) => desk.#solve(base, prices, budget),
     sells: (desk, { of, div }) => desk.#sells(of, div),
     halfway: (desk, { base }) => desk.#halfway(base),
@@ -143,8 +148,9 @@ export class Desk {
     const wrong = error ?? unfit;
     if (wrong && craft.item) throw new Error(wrong); // what he had is still there
     this.#solving('solved')?.stop?.abort();
-    const isAlike = item?.baseId === craft.item?.baseId && item?.level === craft.item?.level;
-    this.#set({ view: 'craft', solved: undefined, ...(given && { undo: undefined }), craft: { ...craft, ...hisOwn(craft), ids: [], text, choices, item: given && item, given, locks: [], any: [], asks, error: wrong, needs: undefined, ...(!isAlike && { base: undefined, baseDay: undefined, prices: {}, since: undefined }) } }); // pasted over a plan, it's what he wants next
+    const level = given && levelFor(given, this.#modsIn(given));
+    const isAlike = item?.baseId === craft.item?.baseId && level === (craft.level ?? craft.given?.level);
+    this.#set({ view: 'craft', solved: undefined, ...(given && { undo: undefined }), craft: { ...craft, ...hisOwn(craft), ids: [], text, choices, item: given && item, given, level, own: level, raised: [], worst: {}, locks: [], any: [], asks, error: wrong, needs: undefined, ...(!isAlike && { base: undefined, baseDay: undefined, prices: {}, since: undefined }) } }); // pasted over a plan, it's what he wants next
   }
 
   /** Lets one affix be anything, or asks for it again. */
@@ -154,12 +160,21 @@ export class Desk {
     oneOf(name, names, 'affix');
     const next = any.includes(name) ? any.filter((n) => n !== name) : [...any, name];
     if (next.length === names.length) throw new Error('At least one affix has to stay.');
-    this.#in('craft', { any: next, locks: locks.filter((n) => n !== name) });
+    this.#in('craft', { locks: locks.filter((n) => n !== name), ...withOpen(this.#state.craft, next, this.#modsIn(given)) });
   }
+  /** Changes the worst tiers he'll take, or the item level of his base. */
+  #ask(change) {
+    const { craft } = this.#state;
+    if (!craft.given) throw new Error('Paste an item first.');
+    this.#in('craft', change(craft, this.#modsIn(craft.given)));
+  }
+  /** The modifiers of a craft, by their names in it. The first says what's wrong with a name it doesn't know, and the other leaves it out. */
+  #modIn({ base }) { return (name) => modNamed(this.#data, base, name); }
+  #modsIn({ base }) { return modsOn(base, this.#data); }
   #runeOf = (mod) => this.#state.names?.get(`rune:${mod.rune}`);
-  /** What he pasted without the affixes that may be anything, and that with his settings: what's to be made. */
-  #wanted({ given, any } = this.#state.craft) { return given && withAny(given, any, (name) => modNamed(this.#data, given.base, name), this.#runeOf); }
-  #target() { const wanted = this.#wanted(); return wanted && { ...wanted, ...(this.#state.craft.settings.dead === 'no' && { fracturedJunk: 'no' }) }; }
+  /** What he pasted at the tiers and the item level he asks for, without the affixes that may be anything, and that with his settings: what's to be made. */
+  #wanted(craft = this.#state.craft) { const { given, any } = craft; return given && withAny(askedFor(craft, this.#modsIn(given)), any, this.#modIn(given), this.#runeOf); }
+  #target(craft = this.#state.craft) { const wanted = this.#wanted(craft); return wanted && { ...wanted, ...(craft.settings.dead === 'no' && { fracturedJunk: 'no' }) }; }
 
   /** Stops the solve on the page he's looking at. The versions there are so far stay, and otherwise it's what was there: the plan before this one too, with the prices that was made with. */
   #stop() {
@@ -172,27 +187,27 @@ export class Desk {
   }
 
   /** What he said a line is, or which level the item is, and the reading again with that. */
-  #choose(place, { line, option, level }) {
-    if (place === 'vaal') return this.#vaal.choose({ line, option, level });
+  #choose(place, what) {
+    if (place === 'vaal') return this.#vaal.choose(what);
     const { text, choices, asks } = this.#state[place];
-    const more = moreChoices(asks, choices, { line, option, level });
+    const more = moreChoices(asks, choices, what);
     return { craft: () => this.#read(text, more), move: () => this.#paste(text, more), resume: () => this.#hold(text, more) }[place]();
   }
 
   /** Solves what he pasted. Without a `base` it's the one he gave before, which stays as old as it is. `chosen` is the version he clicked the last time. */
   async #solve(base, prices = {}, typed = this.#state.craft.budget, chosen = undefined) {
     if (this.#state.craft.settings.how === 'close' && /c$/.test(typed)) await this.open(); // so does a budget he typed before
-    const { view, solved: last, craft: { given, text, settings, locks, any, prices: earlier, since, base: had, baseDay } } = this.#state;
+    const { view, solved: last, craft: { given, worst, level = given?.level, text, settings, locks, any, prices: earlier, since, base: had, baseDay, baseLevel } } = this.#state;
     if (!given) throw new Error('Paste an item first.');
     const plan = planIn(last);
-    const before = plan && { solved: plan.stop ? ended(plan) : plan, view, paid: { base: had, baseDay, prices: earlier, since } };
+    const before = plan && { solved: plan.stop ? ended(plan) : plan, view, paid: { base: had, baseDay, baseLevel, prices: earlier, since } };
     const [paid, day] = base === undefined && had ? [had, baseDay] : [basePrice(base), today()];
     const budget = settings.how === 'close' ? amountFrom(typed, 'Your budget') : undefined;
     const most = budget && divOf(budget, this.#state.market);
     const own = repriced({ prices: earlier, since }, Object.fromEntries(Object.entries(prices).map(([name, c]) => typedPrice(name, c, this.#state.names))));
-    this.#in('craft', { base: paid, baseDay: day, budget: budget ? written(budget) : this.#state.craft.budget, ...own, needs: undefined });
+    this.#in('craft', { base: paid, baseDay: day, baseLevel: level, budget: budget ? written(budget) : this.#state.craft.budget, ...own, needs: undefined });
     const all = repriced({ prices: { ...own.prices, base: paid }, since: { ...own.since, base: day } }, {});
-    const job = { target: this.#target(), settings, asked: { settings, locks, any, budget: this.#state.craft.budget }, ...all, roomPasted: roomOn(text) };
+    const job = { target: this.#target(), settings, asked: { given, worst, level, settings, locks, any, budget: this.#state.craft.budget }, ...all, roomPasted: roomOn(text) };
     await (settings.how === 'exact' ? this.#work('solved', job, { view: 'versions' }, { before }) : this.#climb(job, { locks, budget: most, chosen, before }));
     const { solved } = this.#state;
     if (solved?.needs) this.#set({ view: 'craft', solved: before?.solved, craft: { ...this.#state.craft, needs: solved.needs } });
@@ -202,7 +217,7 @@ export class Desk {
   /** The plan on Versions again, asked the way it was, whatever Craft says by now, and on the version he clicked. */
   #solveOver(prices) {
     const { job: { asked } = {}, climb } = this.#state.solved ?? {};
-    if (asked) this.#in('craft', { ...asked, any: (asked.any ?? []).filter((name) => name in this.#state.craft.given.want) }); // a lesser version of it is an item of its own
+    if (asked) this.#in('craft', { ...asked, own: asked.level, raised: [], any: (asked.any ?? []).filter((name) => name in asked.given.want) }); // a lesser version of it is an item of its own
     const { budget } = this.#state.craft;
     return this.#solve(undefined, prices, budget, climb?.chosen);
   }
@@ -236,7 +251,9 @@ export class Desk {
     const feeds = this.feeds(); // one hour's prices for all of them, or they can't be told apart by cost
     feeds.catch(() => {}); // each solve says so itself
     const { target } = job;
-    const choices = choicesFor(target, locks, (name) => modNamed(this.#data, target.base, name));
+    const modOf = this.#modIn(target);
+    const worst = Object.fromEntries(Object.entries(tiersOf({ ...job.asked, given: job.asked.given }, modOf)).map(([name, tiers]) => [name, tiers.worst]));
+    const choices = choicesFor(target, locks, modOf, worst);
     const stop = new AbortController();
     const { signal } = stop;
     const far = inClimb(this.#far.follow('solved', stop));
@@ -268,7 +285,9 @@ export class Desk {
       if (until.aborted || !facts) { walk?.close(); return { error: 'Stopped.', ...wrong }; }
       const key = version.join();
       const costs = figuresOf(facts);
-      this.#climbed({ made: { ...this.#state.solved.climb.made, [key]: { job: as(version), facts, walk, version, ...costs } } });
+      const asGood = await asGoodLink(facts.craft, this.#data, { league: facts.market.league }, { choices, version });
+      if (until.aborted) { walk?.close(); return { error: 'Stopped.' }; }
+      this.#climbed({ made: { ...this.#state.solved.climb.made, [key]: { job: as(version), facts, walk, version, asGood, ...costs } } });
       return { key, ...costs };
     };
     const shown = ({ versions, pick, over, final, whole, failed }) => {
@@ -433,11 +452,12 @@ export class Desk {
     const kept = this.#saved(id);
     const others = kept.made.filter((m) => m.when !== when);
     const isStill = doneAhead(move) !== undefined; // he only went back to look
-    save({ ...kept, ...(whole ? worthOf(list) : { league: job.facts.market.league }), spent, done: Boolean(finished || isStill), underWay: isBegun(move) && !isStill, saved: kept.saved || Boolean(finished && !kept.unwanted), made: isStill ? kept.made : finished ? [...others, { when, spent, ...(sold !== undefined && { sold, soldAs, soldOn }) }] : others });
-    keepPart(id, 'now', squeeze({ card, at, cards, known, rolled, swap, paste, spent, turned, finished, when, sold, soldAs, soldOn, whole, listed: markOf(list), ...plainSteps(move) }));
-    if (whole) this.#shelf.file(id, 'plan', list);
-    this.#shelf.file(id, 'held', whole && job === list ? undefined : job);
-    this.#shelf.file(id, 'other', plansBeside(move).filter((p) => p !== job && !(whole && p === list)).at(-1));
+    const isIts = Boolean(whole && isPlanFor(list, kept)); // and not for a white base of another level, which costs something else
+    save({ ...kept, ...(isIts ? worthOf(list) : { league: job.facts.market.league }), spent, done: Boolean(finished || isStill), underWay: isBegun(move) && !isStill, saved: kept.saved || Boolean(finished && !kept.unwanted), made: isStill ? kept.made : finished ? [...others, { when, spent, ...(sold !== undefined && { sold, soldAs, soldOn }) }] : others });
+    keepPart(id, 'now', squeeze({ card, at, cards, known, rolled, swap, paste, spent, turned, finished, when, sold, soldAs, soldOn, whole: isIts, listed: markOf(list), ...plainSteps(move) }));
+    if (isIts) this.#shelf.file(id, 'plan', list);
+    this.#shelf.file(id, 'held', isIts && job === list ? undefined : job);
+    this.#shelf.file(id, 'other', plansBeside(move).filter((p) => p !== job && !(isIts && p === list)).at(-1));
   }
   /** Another item of the same craft: nothing's known of what it cost but its base. */
   #another(atLeast) {
@@ -449,7 +469,7 @@ export class Desk {
   /** What the next white base goes by: the plan he began with, because his last item's may allow the dead fracture it had, or have no way on. After Continue it's that plan, and there's no list of the whole craft. */
   #whitePlan() { const { job, list, whole } = this.#state.move; return whole ? { job: list } : { job, list: undefined }; }
   /** A white base of the craft he saved, solved anew where no plan he has open will do. */
-  #solveWhite({ job }, item, choices = {}) { return this.#holdOn({ ...job.job, target: this.#saved(this.#state.move.id).target }, { choices, item, his: { rolled: {} }, isWhite: true }); }
+  #solveWhite({ job }, item, choices = {}, target = this.#saved(this.#state.move.id).target) { return this.#holdOn({ ...job.job, target }, { choices, item, isWhite: true }); }
   #saved(id) { const found = savedCrafts().find((s) => s.id === id); if (!found) throw new Error("That craft isn't saved any more."); return found; }
 
   /** The item as it is now, pasted: a look at the plan if it's in there, or else a new solve. */
@@ -463,20 +483,33 @@ export class Desk {
     const isWhite = WHITE.test(text);
     const { value: item, asks, error } = readAs(() => (isWhite ? readWhite(text, this.#data, choices) : readItem(text, this.#data, choices)));
     if (!item) { this.#in('move', { text, choices, asks, error }); return; }
-    const { target } = this.#state.move.job.job;
-    if (item.baseId !== target.base) { this.#in('move', { asks: undefined, error: otherBase(item, target, this.#data) }); return; }
     const plan = isWhite ? this.#whitePlan() : { job: this.#state.move.job };
     const { job } = plan;
+    const { target } = job.job;
+    if (item.baseId !== target.base) { this.#in('move', { asks: undefined, error: otherBase(item, target, this.#data) }); return; }
     const { craft } = job.facts;
-    const his = isWhite ? { rolled: {} } : { known: pastedRows(item, this.#data, craft), rolled: rolledOn(item, craft, this.#data), paste: { text, choices } };
-    if (rollsAlike(craft.baseId, item.level, craft.level, this.#data)) {
+    const wanted = this.#wantedAt(item.level);
+    if (isDeepStrictEqual(target.want, wanted) && holdsAt(target, item.level, { data: this.#data, modOf: this.#modsIn(target) })) {
       const { value: held, error: unfit } = isWhite ? {} : readAs(() => heldItem({ ...item, level: craft.level }, craft));
       if (unfit) { this.#in('move', { error: unfit, asks: undefined }); return; }
       const found = isWhite ? isForWhite(job) && { at: [['white', 1]] } : isOutdated(job) ? undefined : await unless(isGone, job.walk?.find(held)); // from here on he goes by what this planner says
       if (isGone()) return;
-      if (found) { if (found.grew) this.#shelf.grew(job); this.#in('move', { ...plan, ...stepOn(this.#state.move, PASTED), ...this.#over(isWhite) }); this.#count(item, isWhite); await this.#turnTo(found.at, { ...his, swap: found.instead }); return; }
-    } else if (choices.level !== item.level) { this.#in('move', { text, choices, asks: { lines: [], level: item.level }, error: undefined }); return; }
-    await (isWhite ? this.#solveWhite(plan, item, choices) : this.#holdOn(job.job, { text, choices, item, his }));
+      if (found) { if (found.grew) this.#shelf.grew(job); this.#in('move', { ...plan, ...stepOn(this.#state.move, PASTED), ...this.#over(isWhite) }); this.#count(item, isWhite); await this.#turnTo(found.at, { ...(isWhite ? { rolled: {} } : this.#hisOn(item, job, { text, choices })), swap: found.instead }); return; }
+    }
+    const saved = this.#saved(this.#state.move.id).target; // a tier he gave up was for the item he had
+    const { asks: short, target: its } = this.#suited(isWhite ? saved : { ...target, want: saved.want }, item, { lower: isDeepStrictEqual(target.want, wanted), ...choices });
+    if (short) { this.#in('move', { text, choices, asks: short, error: undefined }); return; }
+    await (isWhite ? this.#solveWhite(plan, item, choices, its) : this.#holdOn({ ...job.job, target: its }, { text, choices, item }));
+  }
+  /** What an item of that level should have of his saved craft: all he wants, or the best of it that can land there. */
+  #wantedAt(level) { const { target } = this.#saved(this.#state.move.id); return loweredTo(target, level, this.#modsIn(target))?.want ?? target.want; }
+  /** The lines of an item he pasted by what that plan wants, and which of them count. */
+  #hisOn(item, { facts: { craft } }, paste) { return { known: pastedRows(item, this.#data, craft), rolled: rolledOn(item, craft, this.#data), paste }; }
+  /** That target for an item of this level. Where a tier he wants can't land on it that's for him to say: `asks` has what can, and once he's said a `lower` one will do it's the target. */
+  #suited(target, { level }, { lower }) {
+    const less = loweredTo(target, level, this.#modsIn(target));
+    if (!less?.lower.length) return { target };
+    return lower ? { target: { ...target, want: less.want } } : { asks: { lines: [], lower: { level, says: less.lower.map(({ mod, tier }) => modLabel(mod, tier)) } } };
   }
 
   /** A white base after a look back from a finished item is the next one, not a new start of that one. */
@@ -489,20 +522,22 @@ export class Desk {
   }
 
   /** The item he pasted solved by itself, because the plan never meets one like it. */
-  async #holdOn(job, { text, choices, item, his, isWhite }) {
+  async #holdOn(job, { text, choices, item, isWhite }) {
     if (!await this.#work('move', { ...job, ...fitting(job, item), holding: isWhite ? undefined : text, choices })) return;
     const { solved, ...move } = this.#state.move;
     if (solved.error) { this.#set({ move: { ...move, asks: undefined, error: solved.error } }); return; }
     this.#set({ move: { ...move, ...stepOn(move, PASTED), ...this.#over(isWhite), job: solved, ...(isWhite && { list: solved, whole: true }) } }); // before the counting, which starts afresh after a finished one and would let go of a plan that isn't in use yet
     this.#count(item, isWhite);
-    await this.#turnTo(undefined, { ...his, item: solved.facts.solved.plan.finished ? finishedItem(solved.facts, this.#data) : undefined });
+    await this.#turnTo(undefined, { ...(isWhite ? { rolled: {} } : this.#hisOn(item, solved, { text, choices })), item: solved.facts.solved.plan.finished ? finishedItem(solved.facts, this.#data) : undefined });
   }
 
   async #again() {
     const { move } = this.#state;
     if (!move?.finished) throw new Error("This one isn't finished.");
     const plan = this.#whitePlan();
-    if (!isForWhite(plan.job)) { await this.#solveWhite(plan, { level: plan.job.facts.craft.level, rarity: 'normal', rows: [] }); return; }
+    const { target } = this.#saved(move.id);
+    const isAsked = isDeepStrictEqual(plan.job.job.target.want, target.want); // or his last one couldn't have all of it
+    if (!isAsked || !isForWhite(plan.job)) { await this.#solveWhite(plan, { level: isAsked ? plan.job.facts.craft.level : target.level, rarity: 'normal', rows: [] }); return; }
     this.#in('move', plan);
     this.#another(false);
     await this.#turnTo([['white', 1]]);
@@ -539,7 +574,7 @@ export class Desk {
   #about(solved) {
     const craft = { ...this.#state.craft, ...solved.job.asked }; // with the ones he had crossed off then, whatever Craft says by now
     const isWhole = isDeepStrictEqual(solved.job.target.want, this.#wanted(craft)?.want); // a lesser version isn't what he pasted
-    return aboutOf(solved, craft, isWhole);
+    return aboutOf(solved, { ...craft, given: craft.given && askedFor(craft, this.#modsIn(craft.given)) }, isWhole);
   }
   /** Writes down this craft, over `old` where he has it already. Beside another one of the same it starts with what that one sells for. */
   #write(old, craft) { const twin = !old && this.#wantedCrafts().find((s) => isSame(s, craft)); return saveOver(old, { ...(twin && { sells: sellsLike(twin) }), ...craft }); }
@@ -640,11 +675,13 @@ export class Desk {
     if (this.#keptCraft()?.id === id && !kept.underWay) { this.#set({ view: 'versions' }); return; }
     for (const place of ['solved', 'move']) this.#solving(place)?.stop?.abort();
     const { mine = craft.settings } = craft; // his own come back after this one, whose are as he had them then
-    const both = [kept, ...(beside ? [this.#saved(beside)] : [])].map((c) => ({ craft: c, ...this.#shelf.left(c, { league: market?.league, news, draw: (part) => this.#drawn({ ...this.#state, ...part }) }) }));
+    const both = [kept, ...(beside ? [this.#saved(beside)] : [])].map((c) => ({ craft: c, ...this.#shelf.left(c, { league: market?.league, news, data: this.#data, draw: (part) => this.#drawn({ ...this.#state, ...part }) }) }));
     const onMove = both.find((c) => c.now && (!moving || c.craft.id === moving));
     const { craft: its, plan } = both.find((c) => c !== onMove) ?? both[0];
     if (!beside || !onMove) this.#only(id);
-    this.#set({ view: onMove === both[0] ? 'move' : 'versions', undo: undefined, craft: { ...craftKept(its, this.#data), mine }, solved: plan ?? { job: { ...its, asked: { any: its.any ?? [] } }, old: its.cost ?? {} }, move: onMove?.now });
+    const onCraft = craftKept(its, this.#data);
+    const { given, worst, any } = onCraft;
+    this.#set({ view: onMove === both[0] ? 'move' : 'versions', undo: undefined, craft: { ...onCraft, mine }, solved: plan ?? { job: { ...its, asked: { any, given, worst, level: undefined } }, old: its.cost ?? {} }, move: onMove?.now });
     for (const walk of both.flatMap((c) => c.walks)) if (!this.#walks.has(walk)) walk.close(); // opened, and neither page goes by it
     if (onMove) await this.#fit();
   }
@@ -669,7 +706,8 @@ export class Desk {
     if (!fits && isClosed(card)) { this.#set({ move: { ...rest, error: "The new plan has no place for an item with this mark on it. Go on with the old one until it's revealed, then paste your item." } }); return; }
     const list = rest.list === job || (rest.whole && !job.job.holding) ? solved : rest.list;
     const { solved: on } = this.#state;
-    this.#set({ ...((on === job || (on?.old && on.job.id === rest.id && list === solved)) && { solved }), move: { ...rest, ...replanned({ ...rest, ...relisted(rest, list) }), job: solved, list, error: undefined } });
+    const isIts = on?.old && on.job.id === rest.id && list === solved && isPlanFor(solved, this.#saved(rest.id)); // and not one for a white base of another level
+    this.#set({ ...((on === job || isIts) && { solved }), move: { ...rest, ...replanned({ ...rest, ...relisted(rest, list) }), job: solved, list, error: undefined } });
     if (card.waiting || !fits) { this.#in('move', { card: { item: card.item, waiting: true } }); this.#keep(); await this.#fit(); return; }
     await this.#turnTo(isGone ? undefined : at, { known, swap: isGone ? now?.instead : swap, socketed: !card.first });
   }
@@ -709,10 +747,11 @@ export class Desk {
     const { market, noPrices, craft } = this.#state;
     if (!craft.given) throw new Error('Paste an item first.');
     if (!market) throw new Error(noPrices);
-    const about = startedOf(craft, this.#target(), typed, market.league);
+    const exact = { ...craft, settings: { ...craft.settings, how: 'exact' } }; // the item he pasted, or the worst tiers he says he'll take. There are no lesser versions here
+    const about = startedOf({ ...craft, given: askedFor(exact, this.#modsIn(craft.given)) }, this.#target(exact), typed, market.league);
     const { id } = saveOver(undefined, askedAgain(savedCrafts().find((s) => isSame(s, about)), about));
     this.#solving('resume')?.stop?.abort();
-    this.#set({ view: 'continue', craft: { ...this.#state.craft, base: about.prices.base, baseDay: about.since.base }, resume: { choices: {}, target: id } });
+    this.#set({ view: 'continue', craft: { ...this.#state.craft, base: about.prices.base, baseDay: about.since.base, baseLevel: about.target.level }, resume: { choices: {}, target: id } });
   }
   /** His item now, and the cheapest way on from there. A white base is the next one of the same craft. */
   async #hold(text, choices) {
@@ -725,7 +764,9 @@ export class Desk {
     this.#solving('resume')?.stop?.abort();
     this.#set({ resume: { target: target.id, text, choices, asks, error: error ?? wrong, item: wrong ? undefined : item } });
     if (!item || wrong || !target.prices.base) return; // the page asks what a base costs
-    if (!await this.#work('resume', { ...target, ...fitting(target, item), holding: isWhite ? undefined : text, choices }) || !this.#state.resume.solved.facts) return;
+    const { asks: short, target: its } = this.#suited(target.target, item, choices);
+    if (short) { this.#in('resume', { asks: short }); return; }
+    if (!await this.#work('resume', { ...target, ...fitting({ target: its }, item), holding: isWhite ? undefined : text, choices }) || !this.#state.resume.solved.facts) return;
     const { solved } = this.#state.resume;
     const { walk, facts } = solved;
     const isGone = () => this.#state.resume.solved !== solved;
@@ -763,15 +804,17 @@ export class Desk {
 
   /**
    * A new white base in place of the item he pasted, by the plan that was made for it. What he spent so far still counts. Where that plan allows the dead
-   * fracture the item had, the craft is solved anew first, and if that's stopped he's back at the routes with nothing counted.
+   * fracture the item had, or a lower tier because it couldn't have all he wants, the craft is solved anew first, and if that's stopped he's back at the routes with nothing counted.
    */
-  async #startClean(solved, { id, spent: before, done }) {
+  async #startClean(solved, { id, spent: before, done, target }) {
     const { startCost, div, craft } = solved.facts;
+    const isAsked = isDeepStrictEqual(solved.job.target.want, target.want);
+    const isOnlyHis = solved.job.allowed || !isAsked;
     const goesOn = before && !done;
     const spent = { div: (goesOn ? before.div : 0) + startCost / div, atLeast: Boolean(goesOn) };
     this.#set({ view: 'move', move: { ...(goesOn && stepsFrom(partOf(id, 'now'), NEW_BASE, this.log)), job: solved, list: undefined, whole: false, id, spent } });
-    if (solved.job.allowed) {
-      await this.#solveWhite({ job: solved }, { level: craft.level, rarity: 'normal', rows: [] });
+    if (isOnlyHis) {
+      await this.#solveWhite({ job: solved }, { level: isAsked ? craft.level : target.level, rarity: 'normal', rows: [] });
       const { move: now } = this.#state;
       if (!now || now.id !== id || now.solved) return; // he's gone on to something else
       if (!now.card) { this.#set({ view: 'continue', move: undefined }); this.#in('resume', { error: now.error }); return; }
@@ -779,7 +822,7 @@ export class Desk {
     }
     this.#only(id);
     this.#set({ undo: undefined });
-    if (solved.job.allowed) this.#keep(); else await this.#turnTo([['white', 1]]);
+    if (isOnlyHis) this.#keep(); else await this.#turnTo([['white', 1]]);
   }
 
   /** A Vaal Orb on the finished item of one of those pages, as he pasted it there. If he clicked his way to it nobody knows what else is on it, so that page asks. */

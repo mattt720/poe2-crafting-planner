@@ -6,6 +6,7 @@ import { namedIn } from './plays.mjs';
 import { priceAt } from './prices.mjs';
 import { wantedIn } from './read.mjs';
 import { choiceOf, isJewel, isLordsMark, modLabel, roomsOf } from './solve.mjs';
+import { landsAs, leastOf, sliderOf } from './tiers.mjs';
 import { amountOf, COUNTED, lastSale, saleShown } from './typed.mjs';
 import { iconOf } from './web/icons.mjs';
 
@@ -172,18 +173,23 @@ const isMod = (r, modId) => r.modId === modId || r.modId.replace('/Emotion_', '/
 /** Whether it's one the craft wants, at that tier or better. */
 export const isWanted = (r, craft) => craft.targets.some((t) => isMod(r, t.modId) && r.tierDisplay <= t.tierDisplay);
 /**
- * What he pasted, line by line: what's on the target and what isn't. Without a `craft`, all of it is what he wants, and any other place is left to chance.
+ * What he pasted, line by line: what's on the target and what isn't. Without a `craft`, all of it is what he wants, and any other place is left to chance. `asked` is
+ * which `tiers` of each he'll take on a base of that item `level`, and whether that's a range (tiersOf).
  * On Craft it also has what he can change about each: its lock (`locks`), and whether it may be `any`thing.
  */
-export function pastedRows(item, data, craft, locks, any = []) {
+export function pastedRows(item, data, craft, locks, any = [], asked = undefined) {
+  const sliderFor = (r) => asked?.tiers[r.want] && sliderOf(data.mods.get(r.modId), asked.tiers[r.want], { name: r.want, level: asked.level, isRange: asked.isRange, copied: { tier: r.tierDisplay, says: r.lines.join(' / ') } });
   const his = (r) => locks && r.want && !r.room;
   const isLast = new Set(item.rows.filter((r) => his(r) && !any.includes(r.want)).map((r) => r.want)).size < 2; // one has to stay
-  const change = (r, side) => ({ ...lockOn(r.want, locks, data.mods.get(r.modId).tiers.length > r.tierDisplay ? 'drop a tier or go' : 'go'), ...(!isLast && { drop: { name: r.want, tip: `Don't need this one? Then any ${side} will do.` } }) });
+  const change = (r, side, slide) => ({ slide, ...lockOn(r.want, locks, !slide && data.mods.get(r.modId).tiers.length > r.tierDisplay ? 'drop a tier or go' : 'go'), ...(!isLast && { drop: { name: r.want, tip: `Don't need this one? Then any ${side} will do.` } }) });
   const counts = (r) => !craft || isWanted(r, craft);
-  const about = (r) => [isLordsMark(r.modId) ? ON_THE_MARK : data.mods.get(r.modId).tiers.length > 1 ? `Tier ${r.tierDisplay}${craft || r.tierDisplay === 1 ? '' : ' or better will do'}.` : craft ? '' : 'Any roll will do.', r.fractured && craft ? 'Fractured, so it stays.' : '', r.desecrated ? 'Desecrated.' : '', r.crafted ? 'Crafted.' : ''].filter(Boolean).join(' ');
+  const topOf = ({ at, most = at }) => Math.max(at, most);
+  const lowered = (r, slide) => (!slide && asked?.tiers[r.want] ? landsAs(data.mods.get(r.modId), r.tierDisplay, asked.level) : undefined); // one without a slider says what's asked of it on that base too
+  const tiersFor = (r, slide) => { const only = lowered(r, slide)?.tier ?? r.tierDisplay; const [low, top] = slide ? [slide.at, topOf(slide)].map((at) => slide.tiers[at].tier) : [only, only]; return low > top ? `Tier ${top} to ${low} will do.` : `Tier ${low}${craft || low === 1 ? '' : ' or better will do'}.`; };
+  const about = (r, slide) => [isLordsMark(r.modId) ? ON_THE_MARK : data.mods.get(r.modId).tiers.length > 1 ? tiersFor(r, slide) : craft ? '' : 'Any roll will do.', r.fractured && craft ? 'Fractured, so it stays.' : '', r.desecrated ? 'Desecrated.' : '', r.crafted ? 'Crafted.' : ''].filter(Boolean).join(' ');
   return ['prefix', 'suffix'].map((side) => {
     const rows = item.rows.filter((r) => (r.side ?? data.mods.get(r.modId).type) === side) // the first crafts he saved don't have it
-      .map((r) => (his(r) && any.includes(r.want) ? row('any', `Any ${side}`, 'You said this one can be anything.', { was: { name: r.want, text: r.lines.join(' / ') } }) : row(counts(r) ? (craft ? 'got' : 'wanted') : 'junk', r.lines.join(' / '), craft ? `${counts(r) ? 'On your target.' : 'Not on your target.'} ${about(r)}` : about(r), { fractured: Boolean(r.fractured), ...(his(r) && change(r, side)) })));
+      .map((r) => [r, sliderFor(r)]).map(([r, slide]) => (his(r) && any.includes(r.want) ? row('any', `Any ${side}`, 'You said this one can be anything.', { was: { name: r.want, text: r.lines.join(' / ') } }) : row(counts(r) ? (craft ? 'got' : 'wanted') : 'junk', slide ? slide.tiers[topOf(slide)].says : lowered(r, slide)?.says ?? r.lines.join(' / '), craft ? `${counts(r) ? 'On your target.' : 'Not on your target.'} ${about(r)}` : about(r, slide), { fractured: Boolean(r.fractured), ...(his(r) && change(r, side, slide)) })));
     const free = Math.max(0, item.limits[`${side}es`] - rows.length);
     return [...rows, ...Array.from({ length: free }, () => (craft ? row('empty', `Empty ${side}`, `Room for one more ${side}.`) : anyRow(side)))];
   });
@@ -249,11 +255,15 @@ function inBrief(label) {
   const name = plain(label).replace(/ \/ /g, ' + ').replace(/[+-]?[\d.]+%? to (?=\d)/g, '').replace(/[+-]?[\d.]+%? ?(to |increased )?(maximum )?/g, '').replace(/ Resistance\b/g, '');
   return `${tier ? `T${tier} ` : ''}${name}`;
 }
-/** What to call these crafts, `{ base, wants, at }`, so that no two are called the same. */
+/** What to call these crafts, `{ base, wants, level, at }`, so that no two are called the same. */
 export function namesOf(crafts) {
   const names = crafts.map(({ base, wants }) => [base, wants.map(inBrief).join(', ')].filter(Boolean).join(': '));
   const when = (at) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  return names.map((name, i) => (names.indexOf(name) === names.lastIndexOf(name) ? name : `${name} (${when(crafts[i].at)})`));
+  return names.map((name, i) => {
+    const levels = crafts.filter((_, j) => names[j] === name).map((c) => c.level);
+    if (levels.length === 1) return name;
+    return `${name} (${new Set(levels).size === levels.length ? `item level ${crafts[i].level}` : when(crafts[i].at)})`;
+  });
 }
 
 /** "30 Dec", of a time. */
@@ -263,7 +273,7 @@ export const dayOf = (at) => (at ? new Date(at).toLocaleDateString('en-GB', { da
  * planner or another league's prices said so. `spent` is on the item in his hand, or on the last one he finished, and `sold` what that went for.
  */
 export function savedView(crafts, { league, stamp }) {
-  const names = namesOf(crafts.map((c) => ({ base: c.target.name ?? c.target.base, wants: c.wants, at: c.at })));
+  const names = namesOf(crafts.map((c) => ({ base: c.target.name ?? c.target.base, wants: c.wants, level: c.target.level, at: c.at })));
   const div = (n) => ({ n: digits(n), unit: 'div' });
   const rows = crafts.map(({ id, target, wants, league: its, stamp: by, cost = {}, spent, made, done, underWay, gone }, i) => {
     const last = made.at(-1);
@@ -372,14 +382,14 @@ export function versionView(facts, data, name, lesser) {
   return { name, about: `Item level ${facts.craft.level}`, rows: targetRows(facts.craft, data, lesser), ...costsOf(facts), dead: locked >= RARE ? chanceOf(locked) : undefined, materials: materialsOf(facts, name), unpriced: unpricedIn(facts), buy: facts.trade.link };
 }
 
-/** The ways on from a pasted item, and which one is `open`: the cheapest first, then others with how much `more` each costs, and a new base last. `cards` are their first moves, `card` is the cheapest's, and `known` are the lines he pasted. `allowed` is whether the plan lets a dead fracture through that the craft doesn't. */
-export function routesView(facts, cards, open, allowed, known) {
+/** The ways on from a pasted item, and which one is `open`: the cheapest first, then others with how much `more` each costs, and a new base last. `cards` are their first moves, `card` is the cheapest's, and `known` are the lines he pasted. `apart` is why a new base isn't for the craft he saved, if it isn't: the plan is made for what he holds. */
+export function routesView(facts, cards, open, apart, known) {
   const { inDiv } = moneyIn(facts);
   const { avg, most, bound, marks } = costsOf(facts);
   const own = () => ({ card: cardView(cards[0], facts, facts.solved.plan.now?.instead, known), avg, most, bound, marks });
   const other = (o, card) => ({
-    card: cardView(card, facts, undefined, known), fresh: o.fresh, avg: inDiv(o.total), most: inDiv(o.eighty), bound: o.fresh && allowed ? 'At least' : undefined,
-    marks: o.fresh && allowed ? ['This lets a dead fracture through, and your craft doesn\'t. It\'s worked out properly once you start it.'] : o.unproven.map(unprovenLine),
+    card: cardView(card, facts, undefined, known), fresh: o.fresh, avg: inDiv(o.total), most: inDiv(o.eighty), bound: o.fresh && apart.length ? 'At least' : undefined,
+    marks: o.fresh && apart.length ? [`${apart.join(' ')} It's worked out properly once you start it.`] : o.unproven.map(unprovenLine),
     tip: o.fresh ? `Puts this one aside and starts clean.\nA white base is included, item level ${facts.craft.level}.` : 'Starts with this move once, then goes the cheapest way from there.',
   });
   const [cheapest] = facts.waysOn;
@@ -486,10 +496,10 @@ export const lastCard = ({ last, lastCost }, item) => ({ move: last.name, cost: 
 // ---- What a saved craft is after
 export const targetsOf = (target, data) => (target ? wantedIn(target, data) : []);
 export const wantsOf = (target, data) => targetsOf(target, data).map((t) => modLabel(data.mods.get(t.modId), t.tierDisplay, isJewel(data.bases.get(target.base))));
-/** The item it asks for, for one whose text wasn't kept. */
+/** The item it asks for, for one whose text wasn't kept. Each line is the least of its tier, and with what it's called in the craft he can change it like one he pasted. */
 export function wantedItem(target, data) {
   const base = data.bases.get(target.base);
   const { prefix, suffix } = roomsOf(base).rare;
-  const wants = wantsOf(target, data);
-  return { baseId: target.base, baseName: base.name, level: target.level, rarity: 'rare', limits: { prefixes: prefix, suffixes: suffix }, rows: targetsOf(target, data).map((t, i) => ({ ...t, lines: [wants[i]] })) };
+  const rowsOf = ([name, tier]) => { const one = { ...target, want: { [name]: tier } }; const wants = wantsOf(one, data); return targetsOf(one, data).map((t, i) => { const mod = data.mods.get(t.modId); return { ...t, want: name, lines: [mod.tiers.length > 1 ? leastOf(mod, t.tierDisplay) : wants[i]] }; }); };
+  return { baseId: target.base, baseName: base.name, level: target.level, rarity: 'rare', limits: { prefixes: prefix, suffixes: suffix }, rows: Object.entries(target.want).flatMap(rowsOf) };
 }

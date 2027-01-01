@@ -48,7 +48,7 @@ async function send(what, given = {}) {
   if (FINISHED.includes(what)) for (const name of ['worth', 'good', 'orb']) { typed.delete(`vaal ${name}`); kept.delete(`in vaal ${name}`); }
   try {
     const { error, said: news } = await ask(what, given);
-    if (error !== problem || news !== said) { [problem, said] = [error, news]; draw(); }
+    if (error || error !== problem || news !== said) { [problem, said] = [error, news]; draw(); } // the same one again too: what he typed is still in the box
   } catch { gone = true; draw(); }
 }
 
@@ -72,7 +72,7 @@ field.of = (name, otherwise) => typed.get(name) ?? otherwise ?? '';
 field.clear = (name) => typed.delete(name);
 
 const isItem = (text) => /^\s*(Item Class|Rarity):/m.test(text);
-const pasteText = (text) => { document.activeElement?.blur(); typed.delete('used'); if (state.craft.item) { typed.delete('base'); if (state.view !== 'continue') clearOrbs(); } return send(state.view === 'continue' && !state.resume.crafts.length ? 'read' : PASTES[state.view], { text }); }; // with no target yet, that's what it is
+const pasteText = (text) => { document.activeElement?.blur(); typed.delete('used'); if (state.craft.item) { typed.delete('base'); typed.delete('item level'); if (state.view !== 'continue') clearOrbs(); } return send(state.view === 'continue' && !state.resume.crafts.length ? 'read' : PASTES[state.view], { text }); }; // with no target yet, that's what it is
 async function paste() {
   acts += 1;
   let got;
@@ -119,7 +119,7 @@ function draw() {
   if (box) { box.focus(); if (!active) box.select(); }
 }
 const released = () => { pressed = false; if (waits) { waits = false; draw(); } };
-document.addEventListener('pointerdown', (e) => { pressed = Boolean(e.target.closest?.('button')); }, true);
+document.addEventListener('pointerdown', (e) => { pressed = Boolean(e.target.closest?.('button, [type=range]')); }, true);
 window.addEventListener('click', released); // after whatever the button itself does
 for (const [from, done] of [[document, 'pointerup'], [document, 'pointercancel'], [window, 'blur']]) from.addEventListener(done, () => setTimeout(released)); // let go of somewhere else, so there's no click. Not caught on the way down: a box losing focus is a blur too, and that comes with the button still held
 

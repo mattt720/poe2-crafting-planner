@@ -1,14 +1,15 @@
 // Everything the pages draw, from where he is on the desk (desk.mjs). It reads and decides nothing: how each piece looks in words is in views.mjs.
+import { isDeepStrictEqual } from 'node:util';
 import { COPY } from './update.mjs';
 import { HOUR } from './feeds.mjs';
 import { isOutdated, stamp } from './packed.mjs';
 import { isPlan, nameOf, typedFor } from './plans.mjs';
 import { FRESH } from './prices.mjs';
-import { levelsLike } from './read.mjs';
 import { brokenCopies, brokenCrafts, copyTrouble, lostCrafts } from './saves.mjs';
 import { isJewel } from './solve.mjs';
 import { canGoBack, trailView } from './trail.mjs';
 import { whiteLink } from './trade.mjs';
+import { askedFor, easierFrom, levelFor, levelsFor, modsOn, tiersOf, withAll } from './tiers.mjs';
 import { amountOf, saleShown } from './typed.mjs';
 import { isSingle, stagesShown } from './whole.mjs';
 import { ageOf, cardView, finishedRows, heldRows, dayOf, missingFrom, moneyIn, namesOf, outlineOf, pastedRows, pricesView, routesView, savedView, stepsView, targetsOf, unpricedIn, versionView, wantsOf, worthShown } from './views.mjs';
@@ -53,16 +54,35 @@ function footShown({ market, news, noPrices }, facts) {
 
 const itemShown = (item, data, craft, ...his) => ({ name: item.itsName ?? item.baseName, base: item.baseName, rarity: item.rarity, about: `Item level ${item.level}${item.corrupted ? '\nCorrupted. The plan makes it before that.' : ''}`, rows: pastedRows(item, data, craft, ...his) });
 
-/** Which white base to buy for it: the item levels that will do, and the search for one. An item from before its text was kept only knows its kind of base. */
-function whiteShown({ baseId, baseName, level }, market, data) {
-  const base = data.bases.get(baseId);
-  const { low, high } = levelsLike(baseId, level, data);
-  const levels = high === low ? `${low}` : high ? `${low}–${high}` : low > 1 ? `${low}+` : undefined; // none where every level will do
-  return { levels, link: market && base.bases.includes(baseName) ? whiteLink(baseName, { low, high }, market.league) : undefined };
+/** The tiers he'll take of each affix, and the item level of his base, for the lines of what he pasted. */
+function askedOn({ given, level = given.level, ...craft }, data) {
+  return { tiers: tiersOf({ given, level, ...craft }, modsOn(given.base, data)), level, isRange: craft.settings.how !== 'exact' };
 }
-function craftShown({ item, asks, error, settings, locks, any, base, baseDay, budget, needs }, market, data) {
+/** The buttons for all of them at once, as he copied them or at T2: which of them it's at `now`, if either. Nothing where he copied no best tier that can go lower. */
+function allLower({ given, any, worst = {}, level = given.level }, data) {
+  const modOf = modsOn(given.base, data);
+  const lower = withAll({ given }, 2, modOf).worst;
+  const lands = (tiers) => level >= levelFor({ level: 1, want: Object.fromEntries(Object.entries({ ...given.want, ...tiers }).filter(([name]) => !any.includes(name))) }, modOf);
+  const isBelow = Object.entries(lower).some(([name, tier]) => tier > given.want[name]);
+  return isBelow ? { now: [['lower', lower], ['copied', {}]].find(([, tiers]) => isDeepStrictEqual(tiers, worst) && lands(tiers))?.[0] } : undefined;
+}
+/** Which white base to buy for it: the item levels that will do, the one it's `easier` from, and the search for one. An item from before its text was kept only knows its kind of base. */
+function whiteShown({ item: { baseId, baseName }, any, ...craft }, market, data) {
+  const base = data.bases.get(baseId);
+  const modOf = modsOn(baseId, data);
+  const { want, ...given } = askedFor(craft, modOf);
+  const { level } = given;
+  const wanted = { ...given, want: Object.fromEntries(Object.entries(want).filter(([name]) => !any.includes(name))) };
+  const { low, high } = levelsFor(wanted, { data, modOf });
+  const levels = high === low ? `${low}` : high ? `${low}–${high}` : low > 1 ? `${low}+` : undefined; // none where every level will do
+  return { level, levels, easier: easierFrom(wanted, { data, modOf }), link: market && base.bases.includes(baseName) ? whiteLink(baseName, { low, high }, market.league) : undefined };
+}
+function craftShown({ base, baseDay, baseLevel, budget, needs, ...craft }, market, data) {
+  const { item, asks, error, settings, locks, any } = craft;
   const [paid, most] = [base, budget].map(amountOf);
-  return { settings, base: paid.n, baseIn: paid.unit, baseAge: base && ageOf(baseDay), budget: most.n, budgetIn: most.unit, error, asks, needs: needs && needs !== 'base' ? [needs] : [], white: item && whiteShown(item, market, data), item: item && { ...itemShown(item, data, undefined, settings.how === 'exact' ? 'all' : locks, any), name: item.baseName } };
+  const white = item && whiteShown(craft, market, data);
+  const isOther = white && baseLevel !== undefined && baseLevel !== white.level; // a base of another level has another price
+  return { settings, base: paid.n, baseIn: paid.unit, baseAge: base && (isOther ? { old: true, says: `You gave that for item level ${baseLevel}.` } : ageOf(baseDay)), budget: most.n, budgetIn: most.unit, error, asks, needs: needs && needs !== 'base' ? [needs] : [], white, lower: item && allLower(craft, data), item: item && { ...itemShown(item, data, undefined, settings.how === 'exact' ? 'all' : locks, any, askedOn(craft, data)), name: item.baseName } };
 }
 
 function versionsShown({ solved, move, market, craft }, { crafts, kept: its, alike, data, farOf }) {
@@ -70,12 +90,13 @@ function versionsShown({ solved, move, market, craft }, { crafts, kept: its, ali
   const far = farOf(solved);
   const kept = old ? crafts.find((s) => s.id === job.id) : its;
   const begun = kept?.underWay && move?.id !== kept.id ? kept.id : undefined; // what he's holding can go on from Continue
-  if (old) return { past: { ...old, day: dayOf(old.at) }, item: { ...itemShown(craft.item, data, undefined, 'all', job.asked.any), name: craft.item.baseName }, begun };
+  if (old) return { past: { ...old, day: dayOf(old.at) }, item: { ...itemShown(craft.item, data, undefined, 'all', job.asked.any, askedOn({ ...job.asked, locks: [], settings: { how: 'exact' } }, data)), name: craft.item.baseName }, begun };
   if (!facts) return { since: stop && since, far, error };
   if (facts.solved.plan.finished) return { error: 'That item already has everything on it.' };
   const steps = climb && stepsView(climb, key, stop && !weighing);
   const unsure = climb?.made[key].unsure;
-  const view = { ...versionView(facts, data, job.target.name, climb && { choices: climb.choices, version: climb.made[key].version, lacks: climb.lacks }), ...steps, ...(stop && { since, far, weighing }) };
+  const { link, ...asGood } = climb?.made[key].asGood ?? {};
+  const view = { ...versionView(facts, data, job.target.name, climb && { choices: climb.choices, version: climb.made[key].version, lacks: climb.lacks }), ...(link && { buy: link, asGood }), ...steps, ...(stop && { since, far, weighing }) };
   const { by, ...worth } = worthShown(kept ?? alike ?? { sells: typedFor(craft.sells, job.target) }, { costs: Number(view.avg.n.replace(/,/g, '')), bound: view.bound, old: isOld(facts, market) });
   const own = new Map(pricesView(job).map((p) => [p.name, p]));
   const rows = view.materials.rows.map((m) => (m.each ? { ...m, own: own.get(m.name) } : m.isBase && own.get('base').old ? { ...m, own: own.get('base') } : m));
@@ -91,22 +112,24 @@ function moveShown({ job: by, list, whole, card, cards, known, rolled, swap, spe
   const stages = isOn && !isSingle(card) ? stagesShown({ ...more, job: by, card, cards }, missingFrom({ rows: [] }, craft, data).length, card.mixed || card.first ? undefined : now) : undefined;
   return {
     look, stages, toGo: isOn ? inDiv(card.toGo) : undefined, mixed: Boolean(card?.mixed), single: Boolean(card && isSingle(card)),
-    name: job.target.name, outdated: isOutdated(by), number: cards, rarity: card?.item.rarity, rows: card && (turned && finished ? finishedRows(craft, data) : heldRows({ item: card.item, craft, data, known, finished, rolled, all: !finished })), waiting: Boolean(card?.waiting), card: now, finished, error, asks, since: solved?.stop && solved.since, far: farOf(solved), anew: solved?.anew, old: isOld(facts, market),
+    name: job.target.name, outdated: isOutdated(by), number: cards, rarity: card?.item.rarity, rows: card && (turned && finished ? finishedRows(craft, data) : heldRows({ item: card.item, craft, data, known, finished, rolled, all: !finished })), waiting: Boolean(card?.waiting), card: now, finished, error, asks, since: solved?.stop && solved.since, far: farOf(solved), anew: solved?.anew, level: solved?.stop && solved.job.target.level !== job.target.level ? solved.job.target.level : undefined, old: isOld(facts, market),
     spent: inDiv(spent.div * facts.div), spentDiv: spent.div, atLeast: spent.atLeast, ...saleShown({ sold, soldAs }), profit: finished && sold !== undefined ? { ...inDiv((sold - spent.div) * facts.div), sign: sold < spent.div ? '−' : '+' } : undefined, allowed: Boolean(job.allowed), planned: Boolean(list), whole, back: !solved?.stop && sold === undefined && canGoBack({ ...more, job: by }),
     trail: trailView({ ...more, job: by, card, known, spent, sold, solved }),
   };
 }
 
+/** Why the plan for the item he pasted isn't one for the craft he saved, if it isn't. */
+const apartFrom = ({ target }, { allowed, target: { want } }) => [allowed && "This lets a dead fracture through, and your craft doesn't.", !isDeepStrictEqual(want, target.want) && 'This is for the lower tier you took, and your craft wants a better one.'].filter(Boolean);
 function resumeShown({ target, item, asks, error, solved, cards, open }, { crafts, data, farOf }) {
   const chosen = crafts.find((c) => c.id === target) ?? crafts[0];
   const { facts, job } = solved ?? {};
-  const about = crafts.map((c) => ({ base: c.target.name ?? c.target.base, wants: wantsOf(c.target, data), at: c.at }));
+  const about = crafts.map((c) => ({ base: c.target.name ?? c.target.base, wants: wantsOf(c.target, data), level: c.target.level, at: c.at }));
   const names = namesOf(about);
   const done = facts?.solved.plan.finished;
   return {
     crafts: crafts.map((c, i) => ({ id: c.id, name: names[i], wants: about[i].wants })), target: chosen?.id, prices: chosen ? pricesView(chosen) : [], needs: [chosen && !chosen.prices.base && 'base', solved?.needs].filter(Boolean), asks, error: error ?? solved?.error, since: solved?.stop || (facts && !done && !cards) ? solved.since : undefined, // its first move takes a moment more than the plan
     far: solved?.stop ? farOf(solved) : 99,
     item: item && itemShown(item, data, facts?.craft ?? { targets: targetsOf(chosen?.target, data) }),
-    missing: item && facts ? missingFrom(item, facts.craft, data) : [], route: done ? { finished: true } : cards && { ...routesView(facts, cards, open, job.allowed, pastedRows(item, data, facts.craft)), unpriced: unpricedIn(facts), buy: facts.trade.link }, allowed: Boolean(job?.allowed),
+    missing: item && facts ? missingFrom(item, facts.craft, data) : [], route: done ? { finished: true } : cards && { ...routesView(facts, cards, open, apartFrom(chosen, job), pastedRows(item, data, facts.craft)), unpriced: unpricedIn(facts), buy: facts.trade.link }, allowed: Boolean(job?.allowed),
   };
 }

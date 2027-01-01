@@ -66,6 +66,8 @@ footer { display: flex; flex-wrap: wrap; gap: 4px 24px; padding: 0 var(--side) 1
 .box.asking input { border-color: var(--accent); }
 .set { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; gap: 12px; }
 .set > :first-child { justify-self: start; color: var(--dim); }
+.set.below { margin-top: -8px; }
+.set.below > * { grid-column: 2; color: var(--text); }
 .low .box input { height: 34px; }
 .picks { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border: 1px solid var(--edge); border-radius: 3px; background: var(--panel); }
 .picks button { min-height: 46px; padding: 0 12px; background: none; color: var(--text); border: 0; border-radius: 2px; font-weight: 600; cursor: pointer; }
@@ -108,6 +110,18 @@ button.affix:hover { background: var(--over); }
 button.affix.any .ends { flex: none; font-size: 17px; }
 .affixes .cross { flex: none; display: grid; place-items: center; width: 32px; height: 42px; padding: 0; background: none; border: 0; border-radius: 3px; color: var(--dim); cursor: pointer; }
 .affixes .cross:hover { background: var(--over); color: var(--text); }
+.affixes li:has(.slider) { flex-wrap: wrap; }
+.slider { --thumb: 16px; flex: 1 0 100%; display: flex; align-items: center; gap: 10px; margin: -6px 0 4px; padding: 0 8px; }
+.track { position: relative; flex: 1; height: 24px; }
+.track::before { content: ''; position: absolute; inset: 10px calc(var(--thumb) / 2); height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--edge) calc(var(--at) * 100%), var(--affix) calc(var(--at) * 100%) calc(var(--to) * 100%), var(--edge) calc(var(--to) * 100%)); }
+.notches i { position: absolute; top: 7px; left: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--at)); width: 2px; height: 10px; margin-left: -1px; background: #57575d; }
+.notches .on { background: var(--affix); }
+.notches .copied { top: 3px; height: 18px; }
+.notches .far-off { opacity: .4; }
+.track input { -webkit-appearance: none; appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; cursor: pointer; }
+.track input::-webkit-slider-runnable-track { height: 24px; background: none; }
+.track input::-webkit-slider-thumb { -webkit-appearance: none; width: var(--thumb); height: 16px; margin-top: 4px; background: var(--text); border: 3px solid var(--affix); border-radius: 50%; }
+.tier { flex: none; min-width: 46px; font: 600 17px var(--narrow); color: var(--dim); text-align: right; }
 .affix.shut svg { color: var(--accent); }
 .affix.open svg { color: var(--chosen); }
 

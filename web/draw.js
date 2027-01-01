@@ -47,18 +47,45 @@ export const icon = (name, size) => (name === 'base' ? base(size) : name === 'pa
 export const money = ({ n, unit, sign = '' }, more) => el('span', { class: `money ${more ?? ''}` }, `${sign}${n}`, el('img', { src: unit === 'div' ? '/divine.png' : '/chaos.png', alt: unit === 'div' ? 'div' : 'chaos' }));
 
 /**
- * The item: its name over its prefixes and its suffixes. `under` is the base's name where the item has one of its own, `toggle` is called with an affix he clicks,
- * to lock it or to have it count, and `leave` with one he lets be anything, or asks for again. `land` is called with one that landed or went.
+ * The slider under an affix: a notch for each tier it has, the worst at the left. From where it stands to the best that can land is what he'll take, so that's what is lit. `at` is
+ * where it stands, `copied` where the item he copied had it, and `tiers` what each notch is, `{ tier, says, far }`, where a `far` one can't land on a base like his. With
+ * a `most` a plan may end up anywhere from there down to where it stands. The affix's `words` follow while he drags it, and `set` is called once he lets go.
  */
-export function itemBox({ name, base: under, rarity = 'rare', about, rows }, toggle, leave, land) {
-  const inside = ({ kind, text, tip, fractured, lock: held, name: key, about: does, counts, safe, was, is }) => {
+function slider({ name, at, most, copied, tiers }, words, set) {
+  const end = tiers.length - 1;
+  const says = el('span', { class: 'tier' });
+  const notches = tiers.map((_, i) => el('i', { vars: { at: i / end } }));
+  const box = el('input', { id: `tier ${name}`, type: 'range', min: 0, max: end, step: 1, value: at, 'aria-label': tiers[copied].says, on: { input: () => show(Number(box.value)), change: () => set(name, tiers[Number(box.value)].tier) } });
+  const line = el('div', { class: 'slider', tip: `The worst tier you'll take. Better ones count too.${most > at ? `\nThe plan aims for anything from T${tiers[most].tier} down to that.` : ''}` }, el('span', { class: 'track' }, el('span', { class: 'notches', 'aria-hidden': 'true' }, notches), box), says);
+  const last = tiers.findLastIndex((t) => !t.far);
+  const show = (now) => {
+    const best = Math.max(now, most ?? now);
+    const to = Math.max(now, last);
+    const [low, high] = [now, best].map((i) => `T${tiers[i].tier}`);
+    words.textContent = tiers[best].says;
+    says.textContent = low === high ? low : `${high}–${low}`;
+    box.setAttribute('aria-valuetext', low === high ? `${low} or better` : `${high} to ${low}`);
+    line.style.setProperty('--at', now / end);
+    line.style.setProperty('--to', to / end);
+    notches.forEach((notch, i) => notch.setAttribute('class', [tiers[i].far && 'far-off', i === copied && 'copied', i >= now && i <= to && 'on'].filter(Boolean).join(' ')));
+  };
+  show(at);
+  return line;
+}
+
+/**
+ * The item: its name over its prefixes and its suffixes. `under` is the base's name where the item has one of its own, `toggle` is called with an affix he clicks,
+ * to lock it or to have it count, and `leave` with one he lets be anything, or asks for again. `land` is called with one that landed or went, and `set` with one and the lowest tier of it that will do.
+ */
+export function itemBox({ name, base: under, rarity = 'rare', about, rows }, toggle, leave, land, set) {
+  const inside = ({ kind, text, tip, fractured, lock: held, name: key, about: does, counts, safe, was, is }, words) => {
     if (is && land) return el('button', { type: 'button', class: `affix ${kind}`, 'aria-pressed': String(kind === 'got'), tip: `${tip}\nClick it ${kind === 'got' ? "if it's gone" : 'once you have it'}.`, on: { click: () => land(is, kind !== 'got') } }, el('span', {}, text), kind === 'got' && tick());
     if (was && leave) return el('button', { type: 'button', class: 'affix any', 'aria-label': `Ask for ${was.text} again`, tip: `${tip}\nClick to ask for it again.`, on: { click: () => leave(was.name) } }, el('s', {}, was.text), el('span', { class: 'ends' }, text, undo()));
     if (counts !== undefined) return el('button', { type: 'button', class: `affix ${kind}`, 'aria-label': `Count ${text}`, 'aria-pressed': String(counts), tip, on: { click: () => toggle(key) } }, el('span', {}, text), el('span', { class: 'ends' }, safe && el('span', { class: 'gain' }, 'Safe'), fractured && lock(), counts && tick()));
-    if (key && toggle) return el('button', { type: 'button', class: `affix ${kind} ${held}`, 'aria-label': `Lock ${text}`, 'aria-pressed': String(held === 'shut'), tip: [does, tip].filter(Boolean).join('\n'), on: { click: () => toggle(key) } }, el('span', {}, text), locks[held]());
-    return el('div', { class: `affix ${kind} ${held && !key ? held : ''}`, tip: [!key && does, tip].filter(Boolean).join('\n') }, el('span', {}, text), held && !key ? locks[held]() : fractured && lock(), kind === 'got' && tick());
+    if (key && toggle) return el('button', { type: 'button', class: `affix ${kind} ${held}`, 'aria-label': `Lock ${text}`, 'aria-pressed': String(held === 'shut'), tip: [does, tip].filter(Boolean).join('\n'), on: { click: () => toggle(key) } }, words, locks[held]());
+    return el('div', { class: `affix ${kind} ${held && !key ? held : ''}`, tip: [!key && does, tip].filter(Boolean).join('\n') }, words, held && !key ? locks[held]() : fractured && lock(), kind === 'got' && tick());
   };
-  const line = (one) => el('li', {}, inside(one), one.drop && leave && el('button', { type: 'button', class: 'cross', 'aria-label': `Any instead of ${one.text}`, tip: one.drop.tip, side: 'r', on: { click: () => leave(one.drop.name) } }, cross()));
+  const line = (one) => { const words = el('span', {}, one.text); return el('li', {}, inside(one, words), one.drop && leave && el('button', { type: 'button', class: 'cross', 'aria-label': `Any instead of ${one.text}`, tip: one.drop.tip, side: 'r', on: { click: () => leave(one.drop.name) } }, cross()), one.slide && set && slider(one.slide, words, set)); };
   return el('div', { class: 'item' },
     el('div', { class: `title ${rarity}`, tip: about }, name, under && under !== name && el('small', {}, under)),
     el('div', { class: 'affixes' }, rows.map((side) => el('ul', {}, side.map(line)))));

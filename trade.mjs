@@ -1,6 +1,7 @@
 // The searches on the trade site an answer links to.
 import * as E from './engine/engine.mjs';
 import { fluxTable, fluxesFor } from './fluxes.mjs';
+import { isJewel } from './solve.mjs';
 
 const CHANGEABLE = { corrupted: { option: 'false' }, mirrored: { option: 'false' }, sanctified: { option: 'false' } }; // nothing can be used on one that is
 
@@ -12,7 +13,7 @@ function filtered(link, more) {
   return `${url.origin}${url.pathname}?q=${encodeURIComponent(JSON.stringify({ query: { ...query, filters }, ...rest }))}`;
 }
 
-/** White ones of that base to start on, at an item level where all the same can land (`levelsLike` in read.mjs). */
+/** White ones of that base to start on, at the item levels where what he wants is no harder to get (`levelsFor` in tiers.mjs). */
 export const whiteLink = (baseName, { low, high }, league) => filtered(E.tradeUrl({ league, baseName, rarity: 'normal', stats: [] }), { type_filters: (low > 1 || high) && { ilvl: { min: low, ...(high && { max: high }) } }, misc_filters: CHANGEABLE });
 
 /**
@@ -38,6 +39,29 @@ function swapLink(trade, data, craft, about, { slots }) {
   const plain = ids.map((id, i) => ({ id, value: values[i] })).filter(({ id }) => id.startsWith('explicit.'));
   const stats = [...search.stats.slice(0, -1), { ids: plain.map((p) => p.id), values: plain.map((p) => p.value) }];
   return { link: filtered(E.tradeUrl({ ...search, ...about, stats, rarity: 'rare' }), { misc_filters: CHANGEABLE }), loose };
+}
+
+/**
+ * What to look for instead of a `version` of an item that does without some of what he asked for: one as good, so with what's locked on it and as many of the rest as
+ * this version has, whichever they are. Each has to be as good as it is here, or as he asked where this version has none: `{ link, least, of, locked }`, `least` being how
+ * many of the other `of`, and `locked` whether any is. Nothing where the version's own search is the one to use, or where they can't be told apart by one line each.
+ */
+export async function asGoodLink({ baseId }, data, about, { choices, version }) {
+  const at = choices.map((c, i) => ({ ...c, has: version[i] > 0, tiers: c.tiers[version[i] || c.tiers.length - 1] }));
+  const [must, rest] = [true, false].map((is) => at.filter((c) => Boolean(c.locked) === is));
+  const least = rest.filter((c) => c.has).length;
+  if (!least || least === rest.length || at.some((c) => c.tiers.length > 1)) return undefined;
+  const trade = await E.loadGearTrade();
+  const searchFor = (some) => E.gearSearch(trade, data, baseId, some.map(({ mod, tiers }) => [{ modId: mod.id, tierDisplay: tiers[0] }])).search;
+  const lines = rest.map((c) => searchFor([c]).stats);
+  if (lines.some((its) => its.length !== 1)) return undefined;
+  const any = lines.flatMap(([{ ids, value, values }]) => ids.map((id, i) => ({ id, value: values?.[i] ?? value })));
+  if (new Set(any.map((s) => s.id)).size < any.length) return undefined; // one line would count as two
+  const search = searchFor(must);
+  if (search.stats.some(({ ids }) => ids.some((id) => any.some((s) => s.id === id)))) return undefined; // and so would one that has to be there
+  const stats = [...search.stats, { ids: any.map((s) => s.id), values: any.map((s) => s.value), atLeast: least }];
+  const base = data.bases.get(baseId);
+  return { link: E.tradeUrl({ ...search, ...about, ...(isJewel(base) && { baseName: base.name }), stats, rarity: 'nonunique' }), least, of: rest.length, locked: must.length > 0 };
 }
 
 /** Sanctified quivers that show a number no quiver can roll: proof that sanctifying rounds up, if there are any (rules.txt, sanctify-rounds-to-the-nearest). */

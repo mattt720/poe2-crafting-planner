@@ -1,4 +1,5 @@
 // A solved craft on the desk: whether it has a plan, what it holds on to, and what's written down of it.
+import { isDeepStrictEqual } from 'node:util';
 import { isOutdated, stamp } from './packed.mjs';
 import { readTarget } from './read.mjs';
 import { basePrice, readAs, repriced } from './typed.mjs';
@@ -22,10 +23,26 @@ export const isCostAsIn = (kept, about) => JSON.stringify([kept.cost, kept.price
 export const hisOwn = ({ settings, mine = settings }) => ({ settings: mine, mine: undefined });
 /** That job as Quick does it: its plan and what it costs, without the guesses. */
 export const quickly = (job) => ({ ...job, settings: { ...job.settings, speed: 'quick' } });
-/** A plan that was one of several versions, for when it's opened by itself: worked out again, it stays that item. */
-export const byItself = ({ job: { asked, ...job }, ...solved }) => ({ ...solved, job: { ...job, ...(asked && { asked: { settings: { ...job.settings, how: 'exact' }, locks: [], any: asked.any } }) } });
+/** What he asked for with a craft he kept. */
+const givenOf = ({ target: { fracturedJunk, ...target }, given = target }) => given;
+/**
+ * The same as it was on Craft: the `item`, what he copied (`given`), and the `worst` tier he takes of each affix where that's another one. One from before the text was kept
+ * is shown by what he wanted.
+ */
+export function askedOf({ target, given = givenOf({ target }), text, choices = {} }, data) {
+  const { value } = text ? readAs(() => readTarget(text, data, choices)) : {};
+  const item = value ?? wantedItem(given, data);
+  const lines = Map.groupBy(item.rows.filter((r) => r.want && !r.room), (r) => r.want);
+  const copied = Object.fromEntries([...lines].filter(([name, its]) => its.length === 1 && typeof given.want[name] === 'number').map(([name, [r]]) => [name, r.tierDisplay]));
+  const moved = Object.keys(copied).filter((name) => copied[name] !== given.want[name]);
+  return { item, given: { ...given, want: { ...given.want, ...copied } }, worst: Object.fromEntries(moved.map((name) => [name, given.want[name]])) };
+}
+/** A plan that was one of several versions, for when it's opened by itself, with what he `asked` for then (askedOf): worked out again, it stays that item. */
+export const byItself = ({ job: { asked, ...job }, ...solved }, { given, worst }) => ({ ...solved, job: { ...job, ...(asked && { asked: { settings: { ...job.settings, how: 'exact' }, locks: [], any: asked.any, given, worst, level: undefined } }) } });
 /** What a craft came to, by which league's prices and when, and which planner says so. */
 export const worthOf = ({ facts, by = stamp() }) => { const { avg, bound } = facts.solved.plan.finished ? {} : costsOf(facts); return { league: facts.market.league, stamp: by, cost: { avg, bound, at: facts.market.at, league: facts.market.league } }; };
+/** Whether that plan is for this craft as he saved it: for the same tiers, on bases of the same item level. */
+export const isPlanFor = ({ job }, { target }) => job.target.level === target.level && isDeepStrictEqual(job.target.want, target.want);
 /** Whether he's part of the way through: the item in his hand isn't finished, and isn't a white base he has only just bought either. */
 export const isBegun = ({ card, finished, spent, job: { facts } }) => Boolean(card && !finished && (card.item.rarity !== 'normal' || spent.div > facts.startCost / facts.div));
 /** Whether a paste leaves out what he's used since the last card: not if it's the one the card asked for, or the item is finished. */
@@ -74,9 +91,9 @@ export function askedAgain(kept, about) {
   const { settings, prices: { base }, since } = about;
   return { ...kept, settings, ...(base && base !== kept.prices.base && repriced({ prices: { ...kept.prices, base }, since: { ...kept.since, base: since.base } }, {})) };
 }
-/** The Craft page as it was for a craft he kept. One from before the text was kept is shown by what he wanted. */
-export function craftOf({ id, target: { fracturedJunk, ...target }, given = target, any = [], settings, prices: { base, ...prices }, since = {}, text, choices = {} }, data) {
+/** The Craft page as it was for a craft he kept. */
+export function craftOf(kept, data) {
+  const { id, target, any = [], settings, prices: { base, ...prices }, since = {}, text, choices = {} } = kept;
   const { base: baseDay = prices.asOf, ...days } = since;
-  const { value } = text ? readAs(() => readTarget(text, data, choices)) : {};
-  return { ids: [id], text, choices, locks: [], any, settings: { ...settings, how: 'exact' }, given, item: value ?? wantedItem(given, data), base, baseDay, prices, since: days };
+  return { ids: [id], text, choices, locks: [], any, settings: { ...settings, how: 'exact' }, ...askedOf(kept, data), base, baseDay, baseLevel: target.level, prices, since: days };
 }

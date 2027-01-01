@@ -59,7 +59,7 @@ export class Trends {
   /** His saved crafts of this league, with what each makes where he's typed what it sells for or has sold one. */
   #his(crafts, league) {
     const ours = crafts.filter((c) => c.saved && (c.cost?.league ?? c.league) === league && c.cost?.avg?.unit === 'div');
-    const names = namesOf(ours.map((c) => ({ base: c.target.name ?? c.target.base, wants: wantsOf(c.target, this.data), at: c.at })));
+    const names = namesOf(ours.map((c) => ({ base: c.target.name ?? c.target.base, wants: wantsOf(c.target, this.data), level: c.target.level, at: c.at })));
     return ours.map((c, i) => {
       const costs = Number(c.cost.avg.n.replace(/,/g, ''));
       const isOld = dayOf(c.cost.at) !== dayOf(Date.parse(today()));

@@ -1,6 +1,6 @@
 // The lesser versions of an item he wants: which to cost, in what order, which one is the pick, and which to show beside it. It solves nothing itself: `solve` is handed in.
+import { LOWER } from './tiers.mjs';
 
-const LOWER = 2; // tiers under the one he asked for, at most
 const PAYS = 4; // the pick has the most worth to this power for its cost. Anything from 2.5 to 6 picks the same on the boots this was tried on
 const APART = 1.1; // times the cost of the one before, or it isn't worth a place of its own
 const BESIDE = 2; // versions shown on each side of the pick
@@ -26,23 +26,28 @@ function worthAt(mod, tier) {
   return shares.length ? shares.reduce((sum, x) => sum + x, 0) / shares.length : 1;
 }
 
+/** The tiers a version may have of an affix, worst first: the one he asked for, the worst one he'll take, and one between. */
+const between = (asked, worst) => [...new Set([worst, Math.ceil((asked + worst) / 2), asked])].map((t) => [t]);
 /**
  * What each affix he wants can be, worst first: `{ name, mod, tiers, worth }`, where a level is a place in `tiers` and 0 is without it. One that's `locked` has to be
- * as he asked. A version is one level for each of them. `modOf` gives a modifier by its name in a craft.
+ * there. `worst` has the worst tier he'll take of each. Without one that's as he asked where it's locked, and up to two lower where it isn't. A version is one level
+ * for each of them. `modOf` gives a modifier by its name in a craft.
  */
-export function choicesFor({ want: { anyOf, ...want } }, locked, modOf) {
+export function choicesFor({ want: { anyOf, ...want } }, locked, modOf, worst = {}) {
   return Object.entries(want).map(([name, asked]) => {
     const mod = modOf(name);
     const lower = (by) => { const tiers = [asked].flat().map((t) => t + by); return tiers.every((t) => t <= mod.tiers.length) ? [tiers] : []; };
-    const tiers = [[], ...(locked.includes(name) ? [] : Array.from({ length: LOWER }, (_, i) => lower(LOWER - i)).flat()), [asked].flat()];
+    const tiers = [[], ...(worst[name] ? between(asked, worst[name]) : [...(locked.includes(name) ? [] : Array.from({ length: LOWER }, (_, i) => lower(LOWER - i)).flat()), [asked].flat()])];
     return { name, mod, tiers, locked: locked.includes(name), worth: tiers.map((ts) => ts.reduce((sum, t) => sum + worthAt(mod, t), 0)) };
   });
 }
 
 export const worthOf = (choices, version) => version.reduce((sum, level, i) => sum + choices[i].worth[level], 0);
 const isWhole = (choices, version) => version.every((level, i) => level === choices[i].tiers.length - 1);
-/** The least he'd take: only what's locked. */
-const leastOf = (choices) => choices.map((c) => (c.locked ? c.tiers.length - 1 : 0));
+/** The least he'd take: only what's locked, at its worst. */
+const leastOf = (choices) => choices.map((c) => (c.locked ? 1 : 0));
+/** Whether there's nothing to choose about an affix. */
+const isSet = (c) => c.locked && c.tiers.length === 2;
 
 /** This version as a craft of its own, without the runes only a left-out affix needed. */
 export function craftOf(given, choices, version, runeOf) {
@@ -60,7 +65,7 @@ export function withAny(given, any, modOf, runeOf) {
 }
 
 /** Each affix by itself, at each tier it can have: `[place, level]`. What those cost says in which order to add them, and they take a second each. */
-export const loneOnes = (choices) => choices.flatMap((c, i) => (c.locked ? [] : c.tiers.slice(1).map((_, at) => [i, at + 1])));
+export const loneOnes = (choices) => choices.flatMap((c, i) => (isSet(c) ? [] : c.tiers.slice(1).map((_, at) => [i, at + 1])));
 export const onlyThat = (choices, place, level) => choices.map((_, i) => (i === place ? level : 0));
 
 const same = (a, b) => a.every((level, i) => level === b[i]);
@@ -72,7 +77,7 @@ const withLevel = (version, place, level) => version.map((x, i) => (i === place 
  */
 export function wayUp(choices, alone) {
   const least = Math.min(...loneOnes(choices).map(([i, level]) => alone(i, level)));
-  const dearer = (place, level) => (level && !choices[place].locked ? alone(place, level) / least : 1);
+  const dearer = (place, level) => (level && !isSet(choices[place]) ? alone(place, level) / least : 1);
   const likely = (version) => least * version.reduce((product, level, i) => product * dearer(i, level), 1);
   const from = leastOf(choices);
   const way = from.some(Boolean) ? [from] : [];
@@ -90,7 +95,7 @@ export function wayUp(choices, alone) {
  * Where a budget runs out before `over`: the versions of that one with a single affix lower or gone that are still worth more than the pick, best first. One of them may fit.
  * With these the pick has 96% of the worth of the best one there is for the budget, on average over 90 budgets on three items.
  */
-export const under = (choices, over, least) => over.flatMap((level, i) => Array.from({ length: level }, (_, lower) => withLevel(over, i, lower)).filter((v) => v[i] === level || !choices[i].locked))
+export const under = (choices, over, least) => over.flatMap((level, i) => Array.from({ length: level }, (_, lower) => withLevel(over, i, lower)).filter((v) => v[i] || !choices[i].locked))
   .filter((v) => v.some(Boolean) && worthOf(choices, v) > least).sort((a, b) => worthOf(choices, b) - worthOf(choices, a)).slice(0, TRIES);
 
 /**
