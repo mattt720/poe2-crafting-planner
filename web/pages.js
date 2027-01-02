@@ -1,7 +1,7 @@
 // The pages, each drawn from what the program says is on the desk. `send` asks it for something, and `field` is a box that keeps what's typed in it.
 import { PASTE } from './clip.js';
 import { wholePlan } from './whole.js';
-import { base, clock, cross, el, farBar, fold, icon, itemBox, money, moveLine, stepNext, tick, warning } from './draw.js';
+import { base, clock, cross, el, farBar, fold, icon, itemBox, lock, money, moveLine, stepNext, tick, warning } from './draw.js';
 
 const COPY = 'Copy an item in game or on poe.ninja, then click here or press Ctrl+V.';
 export const title = (text) => el('h1', { class: 'hidden' }, text);
@@ -166,30 +166,30 @@ export function materialsPage({ materials: plan }, tools) {
 
 // ---- One move at a time
 const colourOf = ({ good }) => (good ? 'gain' : good === false ? 'loss' : undefined);
-/** What can come of a move. Each says what's next in words, so he can get it ready. */
-function result({ chance, share, brings, tell, about, good, finished, vague, change, changeTip, next }, pick) {
-  const tip = vague ? 'More than one thing looks like this. Click it, then paste the item.' : `Click it if this is what you got.${finished ? '\nThen it\'s finished.' : ''}`;
-  return el('button', { type: 'button', class: `result${good ? ' good' : ''}`, share, tip, on: { click: pick } }, el('span', { class: 'chance' }, chance),
-    el('span', { class: 'words' }, brings.map((b) => el('span', { class: colourOf(b), 'data-line': '1', tip: b.tip }, b.text)), tell && el('small', { tip: about }, tell)),
-    el('span', { tip: changeTip, side: 'r' }, change && money(change, change.sign === '−' ? 'gain' : 'loss')), stepNext(finished ? undefined : next));
-}
-function card({ number, lead, asks, name, plus, note, about, icons, cost, repeats, lines, results, rest }, { send, field, paste }) {
+/** One answer: what he got, and how often that is. */
+const answer = ({ chance, brings, good, bad, tip }, pick) => el('button', { type: 'button', class: `opt${good ? ' good' : bad ? ' bad' : ''}`, tip: `Click it if that's what you got.\n${tip}`, on: { click: pick } },
+  el('span', {}, brings.map((b, i) => [i ? ', and ' : '', el('span', { class: b.low ? 'low' : colourOf(b) }, b.text)])), chance !== '100%' && el('small', {}, chance));
+/** The move he's on: what it is, what it does to the item and why, and then the one thing to say of it. */
+function card({ number, asks, name, plus, does, how, why, about, icons, cost, repeats, lines, results, rest }, { send, field, paste }) {
   const used = () => field.of('used');
-  const all = results.map((r, i) => [r, i]);
-  const inOrder = [...all.filter(([r]) => r.good), ...all.filter(([r]) => !r.good)]; // what he wants first
-  return el('div', { class: 'stack' },
-    el('div', { class: 'move' }, el('span', { class: 'icons', tip: about }, icons.map((i) => icon(i, 60))), el('div', { tip: about }, lead && el('div', { class: 'lead' }, lead), el('h2', {}, name), plus && el('div', { class: 'plus' }, plus), note && el('div', { class: 'plus' }, note)), el('span', { class: 'end' }, repeats && el('label', { class: 'box', tip: `It takes about ${repeats}.\nHow many did you use? Leave it empty if you didn't count.`, side: 'r' }, el('span', { class: 'dim' }, 'Used'), field('used', { label: 'How many you used' })), cost && el('span', { tip: `What ${repeats ? 'each' : 'this move'} costs.`, side: 'r' }, money({ ...cost, sign: '−' })))),
+  return el('section', { class: 'turn' },
+    el('div', { class: 'move' }, el('span', { class: 'icons', tip: about }, icons.map((i) => icon(i, 60))), el('div', { tip: about }, el('h2', {}, name), plus && el('div', { class: 'plus' }, plus)),
+      el('div', { class: 'what' }, el('b', { tip: about }, does), how && el('span', { class: 'dim', tip: 'What to use it on, and what to do then.' }, how), why.length > 0 && el('span', { class: 'why' }, why.map((w) => el('span', { class: colourOf(w) ?? 'dim', tip: w.tip }, w.text)))),
+      el('span', { class: 'end' }, repeats && el('label', { class: 'box', tip: `It takes about ${repeats}.\nHow many did you use? Leave it empty if you didn't count.`, side: 'r' }, el('span', { class: 'dim' }, 'Used'), field('used', { label: 'How many you used' })), cost && el('span', { tip: `What ${repeats ? 'each' : 'this move'} costs.`, side: 'r' }, money({ ...cost, sign: '−' })))),
     lines.length > 0 && el('ul', { class: 'counts' }, lines.map((l) => el('li', { tip: l.tip, tabindex: 0 }, l.text))),
-    asks && el('h3', { tip: repeats ? 'Use it again until one of these happens. Then click it.' : 'Click it, and the next move is there.' }, asks),
-    el('div', { class: 'results' }, inOrder.map(([r, i]) => result(r, () => { send('pick', { result: i, card: number, used: used() }); field.clear('used'); }))),
-    rest && el('button', { type: 'button', class: 'rest', tip: `Rarer results. Paste the item to go on from one.\n${PASTE}`, side: 'up', on: { click: paste } }, `${rest} something else: `, el('u', {}, 'paste it')));
+    asks && el('h3', { tip: repeats ? 'Stop as soon as one of these is on it, and click that one.' : "Click what's on it now." }, asks),
+    el('div', { class: 'opts' }, results.map((r, i) => answer(r, () => { send('pick', { result: i, card: number, used: used() }); field.clear('used'); })), rest && noneOf(rest, paste)));
 }
-/** After a click on Whole plan more than one move can be right: which it is hangs on what else is on the item. */
-function whichPart({ stages, number }, { send, paste }) {
-  const ways = stages?.fresh ? stages.rows[0].columns.filter((c) => c.could).sort((a, b) => b.likely - a.likely) : [];
-  if (stages?.fresh && !ways.length) return blank(paste, `Which move is right hangs on what else is on it. ${PASTE}`, 'Ctrl+Alt+C');
-  return el('div', { class: 'stack' }, el('h2', { tip: 'The next move hangs on it. Pasting the item says it too.' }, 'What are you holding?'), el('div', { class: 'results' }, ways.map((c) => el('button', { type: 'button', class: 'result', tip: `Next: ${c.main.name}`, on: { click: () => send('whole', { does: 'narrow', column: c.column, card: number }) } },
-    el('span', { class: 'chance' }, c.could), el('span', {}, [c.rarity, c.rest].filter(Boolean).join(', ')), el('span', {}), stepNext({ ...c.main, short: c.main.name })))));
+/** What can come up and isn't worth a button. */
+const noneOf = (rest, paste) => el('button', { type: 'button', class: 'rest', tip: `Rarer than the others.\n${PASTE}`, side: 'up', on: { click: paste } }, 'None of these: ', el('u', {}, 'paste it'), el('small', {}, rest));
+/** A small item for him to compare his with. Only the sides that matter are there. */
+const small = ({ rarity, sides, vague, chance }, pick) => el('button', { type: 'button', class: `mini ${rarity}`, tip: vague ? `More than one thing looks like this.\n${PASTE}` : `Click it if yours looks like this.\n${chance} of the time.`, on: { click: pick } },
+  sides.map(({ name, places }) => el('span', { class: 'places' }, el('small', {}, name), places.map((p) => el('i', { class: p.kind }, p.fractured && lock(), p.text)))), vague && el('u', {}, "Paste it and I'll say"));
+/** Where the next move hangs on how the item looks: which of these it is. */
+function whichLook({ looks, number }, { send, paste }) {
+  if (!looks) return blank(paste, `Which move is right hangs on what else is on it. ${PASTE}`, 'Ctrl+Alt+C');
+  return el('section', { class: 'turn' }, el('h3', { tip: 'The next move hangs on it. The rest of your item makes no difference.' }, 'How does it look now?'),
+    el('div', { class: 'opts' }, looks.items.map((l) => small(l, () => (l.vague ? paste() : send('look', { look: l.look, card: number })))), looks.rest && noneOf(looks.rest, paste)));
 }
 const sum = (name, tip, ...value) => el('div', { tip, side: 'up' }, el('span', { class: 'dim' }, name), ...value);
 
@@ -212,7 +212,7 @@ const trailLine = (trail, number, { send, field }) => el('ol', { class: 'trail',
     s.icons.map((i) => icon(i, 24)), s.words.map((w) => el('span', { class: colourOf(w) }, w.text))))));
 
 const OLD_PLAN = 'The planner has changed since it made this one, so its odds and costs may be off.\nYou can go on with it, or work it out again from where you are.';
-const LOOKS = [['step', 'One step', 'One move at a time, with everything that can come of it.'], ['plan', 'Whole plan', 'Every stage at once. Click what landed, or paste your item.']];
+const LOOKS = [['step', 'One step', 'One move at a time, with everything that can come of it.'], ['plan', 'Whole plan', 'Every stage at once. Go by what your item looks like.']];
 export function movePage({ move }, tools) {
   const { paste, send, field } = tools;
   const { name, rarity, rows, card: now, finished, waiting, error, asks, since, anew, old, outdated, allowed, planned, whole, back, number, trail, look, single, mixed, level } = move;
@@ -225,29 +225,29 @@ export function movePage({ move }, tools) {
     el('div', { class: 'stack tight', 'data-wide': '1' }, rows && itemBox({ name, rarity, about, rows }, undefined, undefined, isPlan ? landed : undefined), el('div', { class: 'acts' }, !waiting && !now?.closed && pasteButton(paste, `${PASTE} Or just click what you got.`, undefined, 'main'),
       back && el('button', { type: 'button', class: 'plain', tip: 'Takes back your last click, and what it added to Spent.', side: 'up', on: { click: () => { tools.field.clear('used'); send('back', { card: number }); } } }, 'Back'),
       planned && el('button', { type: 'button', class: 'plain', tip: whole ? 'What the whole craft uses on average.' : FROM_THERE, side: 'up', on: { click: () => send('see', { view: 'materials' }) } }, 'Materials')), outdated && !finished && el('div', { class: 'amber', tip: OLD_PLAN }, 'Old plan'), (old || outdated) && !finished && !since && anewButton(send), all),
-    el('div', { class: 'stack', 'data-wide': '2' }, wrong(error), asks && !since && askBox(asks, 'move', tools), since ? [level && el('div', { class: 'dim', tip: why }, `Planning it for item level ${level}`), working('move', move, () => send('stop'), why, 'Stops, and goes back to the move you were on.')] : finished ? done(move, tools) : waiting ? !asks && blank(paste, `What comes next hangs on what landed. ${PASTE}`, 'Ctrl+Alt+C') : isPlan ? wholePlan(move, tools) : mixed ? whichPart(move, tools) : now && card(now, tools)))];
+    el('div', { class: 'stack', 'data-wide': '2' }, wrong(error), asks && !since && askBox(asks, 'move', tools), since ? [level && el('div', { class: 'dim', tip: why }, `Planning it for item level ${level}`), working('move', move, () => send('stop'), why, 'Stops, and goes back to the move you were on.')] : finished ? done(move, tools) : waiting ? !asks && blank(paste, `What comes next hangs on what landed. ${PASTE}`, 'Ctrl+Alt+C') : isPlan ? wholePlan(move, { ...tools, land: landed, look: () => whichLook(move, tools) }) : mixed ? whichLook(move, tools) : now && card(now, tools)))];
 }
 
 // ---- Continue
 const HEADS = [['Route', 'The next move. Click one to see what can come of it.'], ['Next hit', 'Chance that using the next move once lands an affix you\'re missing, or a resistance a Flux makes into it.\nEmpty for one that only clears the way.'], ['Avg', 'Average cost from here, and how much more than the first.'], ['80% under', '4 in 5 finish under this.']];
-/** What can come of a route's first move, and what's next after each. One where that hangs on what else is on it pastes. */
-const landings = ({ results, repeats }, paste) => results.map((r) => el(r.vague ? 'button' : 'div', { ...(r.vague && { type: 'button', on: { click: paste } }), class: 'step', tip: `${repeats ? `Do it again until one of these happens, about ${repeats} times.\n` : ''}How often this lands${r.finished ? '. Then it\'s finished.' : r.vague ? `. What's next hangs on what else is on it.\n${PASTE}` : ', and the move after it.'}` }, el('span', {}, r.chance),
-  el('span', { class: 'words' }, r.brings.map((b, i) => [i ? ', ' : '', el('span', { class: colourOf(b), tip: b.tip }, b.text)]), r.tell && el('small', { tip: r.about }, r.tell)), stepNext(r.finished ? undefined : r.next)));
+/** What can come of a route's first move, and what's next after each. */
+const landings = ({ results, repeats }) => results.map((r) => el('div', { class: 'step', tip: `${repeats ? `Do it again until one of these happens, about ${repeats} times.\n` : ''}How often this lands${r.finished ? '. Then it\'s finished.' : ', and the move after it.'}` }, el('span', {}, r.chance),
+  el('span', { class: 'words' }, r.brings.map((b, i) => [i ? ', ' : '', el('span', { class: colourOf(b), tip: b.tip }, b.text)])), r.finished || r.next ? stepNext(r.next) : el('span', { class: 'next dim' }, 'Then how it looks decides')));
 
 /** One way on: a line, and under the one that's open its steps and the button. */
-function way({ card: now, hit, avg, most, more, bound, marks, note, fresh, tip }, at, isOpen, { send, paste }) {
+function way({ card: now, hit, avg, most, more, bound, marks, note, fresh, tip }, at, isOpen, send) {
   const name = fresh ? { name: 'New base', icons: ['base'] } : now;
   const amber = marks.length > 0 && el('span', { class: 'mark', tabindex: 0, tip: marks.join('\n\n'), side: 'r wide' }, warning());
   return el('div', { class: isOpen ? 'way open' : 'way' },
     el('button', { type: 'button', class: 'route', tip, 'aria-expanded': String(isOpen), on: { click: () => send('route', { route: at }) } }, el('span', { class: 'name' }, moveLine(name, name.icons.length > 2 ? 28 : 36, note)), el('span', { class: 'money' }, !fresh && hit),
       el('span', { class: 'money' }, bound && el('small', { class: 'dim' }, bound), more && el('small', { class: more.sign === '−' ? 'gain' : 'loss' }, `${more.sign}${more.n}`), amber, money(avg)), money(most, 'dim')),
-    isOpen && el('div', { class: 'steps' }, !fresh && landings(now, paste),
+    isOpen && el('div', { class: 'steps' }, !fresh && landings(now),
       el('button', { type: 'button', class: 'main', tip: fresh ? 'Start from a new white base.' : 'Start from the item you pasted.', side: 'up', on: { click: () => send('resume') } }, 'Craft')));
 }
 
-function routes({ ways, open, finished }, { send, paste }) {
+function routes({ ways, open, finished }, { send }) {
   if (finished) return el('div', { class: 'stack' }, el('h2', { class: 'finished', tip: 'That item already has everything on it.' }, 'Finished'), vaalButton('continue', send));
-  return el('div', { class: 'stack tight' }, el('div', { class: 'route heads' }, HEADS.map(([name, tip], i) => el('span', { tip, side: i > 1 && 'r' }, name))), ways.map((w, i) => way(w, i, i === open, { send, paste })));
+  return el('div', { class: 'stack tight' }, el('div', { class: 'route heads' }, HEADS.map(([name, tip], i) => el('span', { tip, side: i > 1 && 'r' }, name))), ways.map((w, i) => way(w, i, i === open, send)));
 }
 
 /** A price his saved craft goes by. Enter plans again with it. */
@@ -285,7 +285,7 @@ export function continuePage({ resume }, tools) {
       item && prices.map((p) => priceRow(p, tools)), needs.map((name) => priceRow({ name, unit: name === 'base' ? undefined : 'chaos', old: true, isAsked: true, tip: name === 'base' ? 'What one clean base costs you.' : "The plan needs this and there's no price for it right now." }, tools)),
       item && found?.unpriced?.map((name) => priceRow({ name, unit: 'chaos', tip: "Left out, because it has no price right now. Type one and it's planned again." }, tools)),
       item && el('button', { type: 'button', class: 'plain', tip: `${PASTE}\nIt takes the place of this one.`, side: 'up', on: { click: paste } }, 'Paste another')),
-    (since || found) && el('div', { 'data-wide': '3' }, since ? working('resume', resume, () => send('clear')) : routes(found, { send, paste })))];
+    (since || found) && el('div', { 'data-wide': '3' }, since ? working('resume', resume, () => send('clear')) : routes(found, { send })))];
 }
 
 // ---- Saved

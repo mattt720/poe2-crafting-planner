@@ -9,7 +9,7 @@ import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib';
 const HERE = import.meta.dirname;
 const NOT_DATA = /^(LICENSE|source\.tar\.gz)$/;
 // What a plan and its facts come from, beside engine/. A change to any of these makes the ones he has old.
-export const MADE_BY = ['rules.txt', 'mechanics.txt', 'fluxes.json', 'craft.mjs', 'facts.mjs', 'fluxes.mjs', 'moves.mjs', 'pace.mjs', 'packed.mjs', 'plays.mjs', 'read.mjs', 'routes.mjs', 'rows.mjs', 'rules.mjs', 'solve.mjs'];
+export const MADE_BY = ['rules.txt', 'mechanics.txt', 'fluxes.json', 'craft.mjs', 'facts.mjs', 'fluxes.mjs', 'lines.mjs', 'looks.mjs', 'moves.mjs', 'pace.mjs', 'packed.mjs', 'plays.mjs', 'read.mjs', 'recipe.mjs', 'routes.mjs', 'rows.mjs', 'rules.mjs', 'solve.mjs', 'stages.mjs', 'table.mjs', 'walker.mjs'];
 let known;
 /** What tells this planner's plans from another version's: its engine, its data, its rules, and the code that makes a plan. */
 export function stamp() {
@@ -73,10 +73,10 @@ export function plainFacts(facts) {
 /** Whether another version of the planner made that plan (`by`), so that its odds, its costs and even its moves may not be right any more. */
 export const isOutdated = (solved) => Boolean(solved?.by && solved.by !== stamp());
 
-/** A solved craft to keep: how it was asked for and its facts, and its plan. One that was opened from an earlier planner stays that planner's (`by`). It asks the plan for its part right away, so the plan may be let go of after. */
+/** A solved craft to keep: how it was asked for and its facts, the lines of Whole plan where they're found, and its plan. One that was opened from an earlier planner stays that planner's (`by`). It asks the plan for its part right away, so the plan may be let go of after. */
 export async function packSolved({ job, facts, walk, by = stamp() }, league) {
   const plan = walk?.pack();
-  const about = squeeze({ job, facts: plainFacts(facts) });
+  const about = squeeze({ job, facts: plainFacts(facts), lists: walk?.lists });
   return serialize({ stamp: by, league, about, plan: await plan });
 }
 /** Facts by the names they go by now. What had no price was called after the Fluxes before Astrid's Creativity could be one of them. */

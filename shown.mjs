@@ -14,7 +14,7 @@ import { whiteLink } from './trade.mjs';
 import { askedFor, easierFrom, levelFor, levelsFor, modsOn, tiersOf, withAll } from './tiers.mjs';
 import { amountOf, saleShown } from './typed.mjs';
 import { isSingle, stagesShown } from './whole.mjs';
-import { ageOf, cardView, finishedRows, heldRows, dayOf, missingFrom, moneyIn, namesOf, outlineOf, pastedRows, pricesView, routesView, savedView, socketRow, stepsView, targetsOf, timesView, unpricedIn, versionView, wantsOf, worthShown } from './views.mjs';
+import { ageOf, cardView, finishedRows, heldRows, dayOf, looksView, missingFrom, moneyIn, namesOf, outlineOf, pastedRows, pricesView, routesView, savedView, socketRow, stepsView, targetsOf, timesView, unpricedIn, versionView, wantsOf, worthShown } from './views.mjs';
 
 /** `state` is the desk's, `data` the game's, `crafts` are the ones he keeps, `kept` is the one of those that has the plan on Versions, `alike` one of the same item from before, at any time setting, `trends` what Market trends knows, `vaal` the Vaal Orb page, `look` which of the two pages of a move he uses, `planner` which planner this is and whether there's a newer one, and `farOf` how far along a solve is, in percent. */
 export function shownOf(state, { data, crafts, kept, alike, trends, vaal, look, planner, farOf }) {
@@ -115,9 +115,9 @@ function moveShown({ job: by, list, whole, card, cards, known, rolled, swap, spe
   const { inDiv } = moneyIn(facts);
   const isOn = card && !finished && !card.finished && !card.waiting;
   const now = isOn && !card.mixed ? { ...cardView(card, facts, swap, known), number: cards } : undefined;
-  const stages = isOn && !isSingle(card) ? stagesShown({ ...more, job: by, card, cards }, missingFrom({ rows: [] }, craft, data).length, card.mixed || card.first ? undefined : now) : undefined;
+  const stages = isOn && !isSingle(card) ? stagesShown({ ...more, job: by, card, cards }, now) : undefined;
   return {
-    look, stages, toGo: isOn ? { ...inDiv(card.toGo), takes: card.secondsToGo === undefined ? undefined : howLong(card.secondsToGo), at: TIME_NAMES[timeOf(job)] } : undefined, mixed: Boolean(card?.mixed), single: Boolean(card && isSingle(card)),
+    look, stages, looks: isOn && card.looks && looksView(card.looks), toGo: isOn ? { ...inDiv(card.toGo), takes: card.secondsToGo === undefined ? undefined : howLong(card.secondsToGo), at: TIME_NAMES[timeOf(job)] } : undefined, mixed: Boolean(card?.mixed), single: Boolean(card && isSingle(card)),
     name: job.target.name, outdated: isOutdated(by), number: cards, rarity: card?.item.rarity, rows: card && withSocket(turned && finished ? finishedRows(craft, data) : heldRows({ item: card.item, craft, data, known, finished, rolled, all: !finished }), card.item.socketed), waiting: Boolean(card?.waiting), card: now, finished, error, asks, since: solved?.stop && solved.since, far: farOf(solved), anew: solved?.anew, level: solved?.stop && solved.job.target.level !== job.target.level ? solved.job.target.level : undefined, old: isOld(facts, market),
     spent: inDiv(spent.div * facts.div), spentDiv: spent.div, atLeast: spent.atLeast, ...saleShown({ sold, soldAs }), profit: finished && sold !== undefined ? { ...inDiv((sold - spent.div) * facts.div), sign: sold < spent.div ? '−' : '+' } : undefined, allowed: Boolean(job.allowed), planned: Boolean(list), whole, back: !solved?.stop && sold === undefined && canGoBack({ ...more, job: by }),
     trail: trailView({ ...more, job: by, card, known, spent, sold, solved }),

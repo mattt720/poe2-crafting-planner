@@ -16,7 +16,7 @@ import { Followed, inClimb } from './progress.mjs';
 import { SOON, solvedFor, SPEEDS, URGENT } from './speeds.mjs';
 import { asGoodLink } from './trade.mjs';
 import { askedFor, holdsAt, levelFor, loweredTo, modsOn, tiersOf, withAll, withLevel, withOpen, withTier } from './tiers.mjs';
-import { canGoBack, clickedOn, doneAhead, fittedTo, isOurs, isShut, markOf, NEW_BASE, PASTED, placeOf, plainSteps, plansBeside, relisted, replanned, stepOn, stepsFrom, wentBack, wentTo } from './trail.mjs';
+import { canGoBack, clickedOn, doneAhead, fittedTo, isOldCard, isOurs, isShut, markOf, NEW_BASE, PASTED, placeOf, plainSteps, plansBeside, relisted, replanned, stepOn, stepsFrom, wentBack, wentTo } from './trail.mjs';
 import { Trends } from './trends.mjs';
 import { amountFrom, basePrice, divOf, isPlain, isText, moreChoices, numberFrom, oneOf, readAs, repriced, saleOf, saleOver, sellsFrom, sellsLike, today, typedPrice, written } from './typed.mjs';
 import { VaalPage } from './vaal-view.mjs';
@@ -42,7 +42,7 @@ export class Desk {
   #turn = inTurn(() => this.open());
   #shelf; #far; #trends;
   #vaal = new VaalPage({ data: this.#data, league: () => this.#state.market?.league, changed: () => this.changed() });
-  #whole = new Whole({ move: () => this.#state.move, put: (part) => this.#in('move', part), turnTo: (at, how) => this.#turnTo(at, how) });
+  #whole = new Whole({ move: () => this.#state.move, put: (part) => this.#in('move', part), turnTo: (at, how) => this.#turnTo(at, how), list: (job) => this.#list(job) });
   #state = { view: 'craft', craft: { choices: {}, locks: [], any: [], settings: { how: 'exact', speed: 'normal', dead: 'ok', rune: 'use' }, prices: {} }, resume: { choices: {} }, deleted: [] };
 
   constructor({ time = CHEAPEST, feeds = liveFeeds(), costing = cost, changed = () => {}, going = () => {}, log = console.error, market, planner = () => ({}) } = {}) { Object.assign(this, { feeds, costing, changed, log, planner }); this.#far = new Followed((place, percent) => going(place === 'solved' ? 'versions' : place, percent)); this.#shelf = new Shelf(log); this.#trends = new Trends({ data: this.#data, items: engineFile('base_items.json').items, log, changed: () => this.changed(), ...market }); this.#state = { ...this.#state, craft: { ...this.#state.craft, settings: { ...this.#state.craft.settings, time } } }; stamp(); }
@@ -53,9 +53,22 @@ export class Desk {
     const { solved, move, resume } = this.#state;
     const needed = new Set([...walksOf(solved), ...plansBeside(move).map((p) => p.walk), move?.job.walk, move?.list?.walk, move?.solved?.walk, resume.solved?.walk].filter((walk) => walk && !this.#closed.has(walk)));
     for (const walk of this.#walks) if (!needed.has(walk)) { this.#closed.add(walk); walk.close(); }
+    for (const walk of needed) if (!this.#walks.has(walk)) walk.listed?.then(() => this.#listed(walk)).catch((e) => { this.log(e); this.changed(); });
     this.#walks = needed;
     this.changed();
   }
+  /** The lines of Whole plan are in, for that plan: they're drawn, and kept with it where it's on disk. A craft that's gone on to a newer plan since keeps that one. */
+  #listed(walk) {
+    if (!this.#walks.has(walk)) return;
+    this.#shelf.grew({ walk });
+    const { move, solved } = this.#state;
+    if (move?.card && [move.job, move.list, ...plansBeside(move)].some((p) => p?.walk === walk) && savedCrafts().some((s) => s.id === move.id)) this.#keep(); // he can have deleted it meanwhile
+    const kept = solved?.walk === walk && this.#keptCraft();
+    if (kept && isCostAsIn(kept, this.#about(solved))) this.#keepPlan(solved, kept);
+    this.changed();
+  }
+  /** Finds them again, for one from disk that has none. */
+  async #list({ walk }) { const found = walk.relist(); this.changed(); try { await found; } finally { this.#listed(walk); } }
   #in(place, part) { this.#set({ [place]: { ...this.#state[place], ...part } }); }
 
   /** Fetches what there is to know before anything is crafted: the prices, and what's newer than the planner's records. */
@@ -68,7 +81,7 @@ export class Desk {
   }
 
   /** Lets go of everything, for when the program stops. It's done once what he saved is on disk. */
-  close() { for (const place of PLACES) this.#solving(place)?.stop?.abort(); for (const { stop } of this.#later.values()) stop.abort(); for (const walk of this.#walks) walk.close(); return this.#shelf.done(); }
+  close() { for (const place of PLACES) this.#solving(place)?.stop?.abort(); for (const { stop } of this.#later.values()) stop.abort(); for (const walk of this.#walks) { this.#closed.add(walk); walk.close(); } this.#walks = new Set(); return this.#shelf.done(); }
 
   /** What's being solved for one of the places on the desk, or was. */
   #solving(place) { return place === 'solved' ? this.#state.solved : this.#state[place]?.solved; }
@@ -113,6 +126,7 @@ export class Desk {
     price: (desk, { name, price }) => desk.#price(name, price),
     start: (desk) => desk.#start(),
     pick: (desk, { result, used, card }) => desk.#pick(result, used, card),
+    look: (desk, { look, card }) => desk.#look(look, card),
     back: (desk, { card }) => desk.#back(card),
     step: (desk, { to, card }) => desk.#goTo(to, card),
     paste: (desk, { text }) => desk.#paste(text, {}),
@@ -438,10 +452,16 @@ export class Desk {
     const paid = spent.div + its;
     const isCounted = !card.repeats || used > 0;
     this.#in('move', { ...stepOn(move, clickedOn(card, picked, { used: isCounted ? count : undefined, cost: its, paid }, facts, known)), spent: { div: paid, atLeast: Boolean(spent.atLeast || !isCounted) } }); // kept with what comes next
-    if (card.last || picked.vague) this.#in('move', { cards: move.cards + 1 }); // the others get theirs with the next card
-    if (card.last) { this.#in('move', { turned: true, known: undefined, paste: undefined, card: { finished: true, item: card.item } }); this.#finish(); return; }
-    if (picked.vague) { this.#in('move', { card: { item: picked.item, waiting: true }, known: undefined, swap: undefined, error: undefined, asks: undefined }); this.#keep(); return; } // only a paste can say what comes next
+    if (card.last) { this.#in('move', { cards: move.cards + 1, turned: true, known: undefined, paste: undefined, card: { finished: true, item: card.item } }); this.#finish(); return; }
     await this.#turnTo(picked.at, { socketed: card.first, runeIn: card.item.socketed });
+  }
+
+  /** Which of the small items is his, where the next move hangs on how it looks. Nothing was done to it, so it's no step of its own. */
+  async #look(look, number) {
+    const { move } = this.#state;
+    const picked = move?.card?.looks?.[look];
+    if (isShut(move, number) || !picked || picked.vague) return;
+    await this.#turnTo(picked.at, { known: move.known, socketed: true });
   }
 
   #back(number) {
@@ -449,6 +469,12 @@ export class Desk {
     if (isShut(move, number) || !canGoBack(move)) return;
     this.#set({ move: wentBack(move) });
     this.#keep();
+    return this.#afresh();
+  }
+  /** Makes the card he's on anew where an older planner made it. */
+  async #afresh() {
+    const { job, card, at, known, rolled, swap, paste } = this.#state.move;
+    if (job.walk && isOldCard(card)) await this.#turnTo(at, { known, rolled, swap, paste, socketed: !card.first, runeIn: card.item.socketed });
   }
   /** To how it all was right after one of the steps he took. If the plan that one goes by is gone, this one has to have a place for its item. */
   async #goTo(to, number) {
@@ -457,7 +483,7 @@ export class Desk {
     if (isShut(move, number) || !step?.was || to === move.on) return;
     const { was } = step;
     const isIts = isOurs(move, step, this.#walks);
-    if (isIts || was.card.waiting) { this.#set({ move: wentTo(move, to, isIts) }); this.#keep(); return; }
+    if (isIts || was.card.waiting) { this.#set({ move: wentTo(move, to, isIts) }); this.#keep(); await this.#afresh(); return; }
     const isGone = () => isShut(this.#state.move, number) || this.#state.move.job !== move.job;
     const marked = await unless(isGone, fittedTo({ ...move, steps: [step], on: undefined }, this.#walks));
     if (isGone()) return;
@@ -629,28 +655,44 @@ export class Desk {
     this.#ours(id);
     if (solved.walk) this.#filePlan(id, solved); else this.#planLater(id, solved);
   }
-  #filePlan(id, solved) {
+  #filePlan(id, solved, own) {
     const { move } = this.#state;
-    this.#noLater(id);
+    this.#noLater(id, own);
     if (move?.id === id && move.whole) { this.#in('move', relisted(move, solved)); this.#keep(); return; }
     if (move?.id !== id) setAside(id);
     this.#shelf.file(id, 'plan', solved);
   }
-  #noLater(id) { this.#later.get(id)?.stop.abort(); this.#later.delete(id); }
+  /** Nothing else is made for that craft any more, unless it's the one that's making it (`own`). */
+  #noLater(id, own) { const its = this.#later.get(id); if (!its || its.stop.signal === own) return; this.#later.delete(id); its.stop.abort(); }
   /** Makes the plan of a version that was only costed, for the craft he keeps of it, whatever he does meanwhile. Until it's there that craft has its costs and no plan. */
   #planLater(id, solved) {
     if (this.#state.move?.id === id) this.#noLater(id); else this.#filePlan(id, undefined); // the one from before isn't what this costs
     const stop = new AbortController();
-    this.#later.set(id, { stop, done: this.#planFor(id, solved, stop.signal) });
+    const done = this.#planFor(id, solved, stop.signal);
+    this.#later.set(id, { stop, done });
+    done.then((made) => made && this.#linesFor(id, made, stop.signal)).catch(this.log);
   }
   async #planFor(id, { job, climb: its }, signal) {
     const { facts, walk } = await this.#solved(quickly(job), signal, { feeds: its?.feeds });
-    if (!walk || signal.aborted) { walk?.close(); return; }
+    if (!walk || signal.aborted) { walk?.close(); return undefined; }
     const { climb } = this.#state.solved ?? {};
     const key = climb?.keys.find((k) => climb.made[k].job === job && !climb.made[k].walk);
     if (key) this.#climbed({ made: { ...climb.made, [key]: planned(climb.made[key], { job, facts, walk }) } }); // still there, so he can start it at once
-    if (savedCrafts().some((s) => s.id === id)) this.#filePlan(id, { job, facts, walk }); // he may have deleted it
-    if (!this.#walks.has(walk)) { await this.#shelf.done(); walk.close(); }
+    const made = { job, facts, walk };
+    if (savedCrafts().some((s) => s.id === id)) this.#filePlan(id, made, signal); // he may have deleted it
+    return made;
+  }
+  /** Keeps that plan once more when its lines are in, unless he's crafting it by now: then that's kept by where he is. And lets go of it, where no page needs it. */
+  async #linesFor(id, made, signal) {
+    const { walk } = made;
+    const letGo = () => { if (!this.#walks.has(walk)) walk.close(); };
+    signal.addEventListener('abort', letGo);
+    if (signal.aborted) letGo();
+    await walk.listed?.catch(this.log);
+    if (!signal.aborted && walk.lists && this.#state.move?.id !== id && savedCrafts().some((s) => s.id === id)) { this.#shelf.grew({ walk }); this.#shelf.file(id, 'plan', made); }
+    await this.#shelf.done();
+    if (this.#later.get(id)?.stop.signal === signal) this.#later.delete(id);
+    if (!signal.aborted) letGo();
   }
   /**
    * One he hasn't saved is only there while he's on it: this `id`, or the one that's `still` on the desk. If he's part of the way through another it's saved
@@ -725,7 +767,7 @@ export class Desk {
     const { given, worst, any } = onCraft;
     this.#set({ view: onMove === both[0] ? 'move' : 'versions', undo: undefined, craft: { ...onCraft, mine }, solved: plan ?? { job: { ...its, asked: { any, given, worst, level: undefined } }, old: its.cost ?? {} }, move: onMove?.now });
     for (const walk of both.flatMap((c) => c.walks)) if (!this.#walks.has(walk)) walk.close(); // opened, and neither page goes by it
-    if (onMove) await this.#fit();
+    if (onMove) { await this.#afresh(); await this.#fit(); }
   }
   /**
    * The same craft at today's prices, by this planner. On a move, he stays where he is if the new plan knows his item. With a mark closed on it he couldn't

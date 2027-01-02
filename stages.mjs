@@ -1,18 +1,12 @@
-// The whole plan at a glance: a row per affix still to land, with what ends it, what's left to pay after each, and the moves it takes by what he's holding.
-// Works on the plan's graph and only adds up what the engine worked out. Everything here is an average over every way there, so it costs a second for the biggest.
-import { isOver, statesOf } from './rows.mjs';
+// The stages of a plan: what it holds on to, one after another, what's left to pay at each and how it gets on from there. What he uses in one is lines.mjs's.
+// Works on the plan's graph and only adds up what the engine worked out. Everything here is an average over every way there.
+import { isOver } from './rows.mjs';
 
-const CERTAIN = 0.99; // a column that says one move is right for at least this share of its plays
-const OFTEN = 0.05; // under this share of a column's plays a move isn't named there, and under it of a row's a column isn't drawn
-const COLUMNS = 6;
-const OTHERS = 3; // moves named beside the most used one
-const HARDLY = 0.01; // an affix on fewer of the items than this is gone from them
-const LOOPS = 0.5; // a column that comes back to itself this often is a loop of its own
 const KEPT = 0.2; // a stage the plan gets on from, and doesn't lose again, at least this often is one it holds on to
 const EXACT = 1e-7; // of the walks still going when it stops adding up
 const ROUGH = 1e-4; // the same where only the order of things hangs on it
 const LONGEST = 5000; // rounds of adding up, at most
-export const [LANDS, LOSES, NEW_BASE, DONE] = ['lands', 'loses', 'base', 'done'];
+export const [NEW_BASE, DONE] = ['base', 'done'];
 
 const sum = (xs, of = (x) => x) => xs.reduce((all, x) => all + of(x), 0);
 const add = (into, key, amount) => into.set(key, (into.get(key) ?? 0) + amount);
@@ -35,7 +29,7 @@ const wantedOn = (n, say) => [...new Set(n.present.map((m) => say.choices.find((
 /** The wanted one that's fractured on it, or ''. It stays whatever happens, so an item that has one is further on than any that hasn't. */
 const lockedOn = (n, say) => wantedOn({ present: n.present.filter((m) => n.fractured?.mods.includes(m.text)) }, say).join(';');
 /** Where an item is in the plan: what's wanted on it, and which of that is fractured. */
-const stageOf = (n, say) => JSON.stringify([wantedOn(n, say), lockedOn(n, say)]);
+export const stageOf = (n, say) => JSON.stringify([wantedOn(n, say), lockedOn(n, say)]);
 /** Whether an item that got from one of these to the other is nearer: something more is on it with nothing lost, or something wanted got fractured. */
 function isNearer(from, to) {
   const [[had, wasLocked], [has, locked]] = [from, to].map((stage) => JSON.parse(stage));
@@ -131,65 +125,32 @@ function heldOn(plan, start) {
     held = new Set([...held].filter((s) => s === NOTHING || !flow.has(s) || onwards(s) >= KEPT));
   }
   const under = new Map(all.map((s) => [s, underOf(s)]));
-  return { ...plan, stage: stage.map((s, i) => (isOut(i) ? s : under.get(s))), comesBy: new Map([...visits, ...ends].filter(([i]) => !isGone(i))) };
+  return { ...plan, under: underOf, stage: stage.map((s, i) => (isOut(i) ? s : under.get(s))), comesBy: new Map([...visits, ...ends].filter(([i]) => !isGone(i))) };
 }
 const NOTHING = JSON.stringify([[], '']);
 
-// ---- What ends a row
+// ---- How one ends
 /** Every wanted one's name, by what `wantedOn` calls it. */
 function namesIn({ nodes }, say) {
   const names = new Map();
   for (const m of nodes.flatMap((n) => n.present)) { const [key] = wantedOn({ present: [m] }, say); if (!names.has(key)) names.set(key, new Set()); names.get(key).add(say.mod(m)); }
   return new Map([...names].map(([key, all]) => [key, say.anyOf([...all])]));
 }
-/**
- * What's different from one stage to another, by name: what `lands`, what gets fractured (`locks`), what's gone (`loses`) and what's gone from only some of the items (`risks`). The plan
- * can stop holding on to one that's still there, so `shareWith` says how many of the items have an affix.
- */
-function between(from, to, names, shareWith) {
-  const [[had, wasLocked], [has, locked]] = [from, to].map((stage) => JSON.parse(stage));
-  const named = (keys) => keys.map((key) => names.get(key));
-  const left = had.filter((key) => !has.includes(key)).map((key) => [key, shareWith(key)]);
-  return { lands: named(has.filter((key) => !had.includes(key))), locks: named(locked && locked !== wasLocked ? [locked] : []), loses: named(left.filter(([, x]) => x <= HARDLY).map(([key]) => key)), risks: named(left.filter(([, x]) => x > HARDLY && x < 1 - HARDLY).map(([key]) => key)) };
-}
-
-/**
- * How a row can end: finished or nearer, likeliest first, then worse off, then on a new base. Each has its `chance`, what's left `toGo` after it, how that `change`d,
- * how often it `wins`, which is on this base, and the item `at` that point: every state it could be, with its share. Being worse off is one end, with `each` way there is.
- */
-function endsOf(plan, ends, { stage, toGo, wins, names, say }) {
-  const [had] = JSON.parse(stage);
-  const on = new Map(); // what's wanted on each, read once
-  const onIt = (i) => { if (!on.has(i)) on.set(i, wantedOn(plan.nodes[i], say)); return on.get(i); };
-  const kindOf = (i) => (i === plan.white || plan.stage[i] === NEW_BASE ? NEW_BASE : plan.stage[i] === DONE ? DONE : isNearer(stage, plan.stage[i]) ? LANDS : LOSES);
-  const chanceOf = (at) => sum(at, ([, share]) => share);
-  const endOf = (kind, at) => {
-    const after = mean(at.map(([i, share]) => [plan.nodes[i], share]), toGoOf);
-    const to = plan.stage[at[0][0]];
-    const shareWith = (key) => sum(at, ([i, share]) => (onIt(i).includes(key) ? share : 0)) / chanceOf(at);
-    return { kind, chance: chanceOf(at), toGo: after, change: after - toGo, wins: sum(at, ([i, share]) => share * wins[i]), at: at.map(([i, share]) => [plan.nodes[i].key, share]), ...(kind === LANDS && { stage: to, ...between(stage, to, names, shareWith) }), ...(kind === DONE && { lands: onIt(at[0][0]).filter((key) => !had.includes(key)).map((key) => names.get(key)) }) };
-  };
-  /** One way to be worse off: what's gone from the item itself, and what all of these have that wasn't on it. */
-  const wayOf = (at) => {
-    const [first, ...rest] = at.map(([i]) => onIt(i));
+/** How a stage can end well, likeliest first: how often, what `lands` and what gets fractured (`locks`), how often that one `wins` on this base, and the items `at` that point. */
+function endsOf(plan, ends, { stage, wins, names, say }) {
+  const [had, wasLocked] = JSON.parse(stage);
+  const endOf = ([to, at]) => {
+    const [has, locked] = to === DONE ? [wantedOn(plan.nodes[at[0][0]], say), ''] : JSON.parse(to);
     const named = (keys) => keys.map((key) => names.get(key));
-    return { ...endOf(LOSES, at), loses: named(had.filter((key) => !first.includes(key))), lands: named(first.filter((key) => !had.includes(key) && rest.every((x) => x.includes(key)))) };
+    return { stage: to, chance: sum(at, ([, share]) => share), wins: sum(at, ([i, share]) => share * wins[i]), at, lands: named(has.filter((key) => !had.includes(key))), locks: named(locked && locked !== wasLocked ? [locked] : []) };
   };
-  const byLoss = (at) => [...Map.groupBy(at, ([i]) => had.filter((key) => !onIt(i).includes(key)).join()).values()];
-  const byStage = (at) => [...Map.groupBy(at, ([i]) => plan.stage[i]).values()];
-  const likeliest = (xs) => xs.sort((a, b) => b.chance - a.chance);
-  const all = Map.groupBy([...ends].filter(([, share]) => share > 0), ([i]) => kindOf(i));
-  const some = (kind, make) => (all.has(kind) ? make(all.get(kind)) : []);
-  return [
-    ...likeliest([...some(DONE, (at) => [endOf(DONE, at)]), ...some(LANDS, (at) => byStage(at).map((mine) => endOf(LANDS, mine)))]),
-    ...some(LOSES, (at) => [{ ...endOf(LOSES, at), each: likeliest(byLoss(at).map(wayOf)) }]),
-    ...some(NEW_BASE, (at) => [endOf(NEW_BASE, at)]),
-  ];
+  const onwards = [...ends].filter(([i, share]) => share > 0 && i !== plan.white && (plan.stage[i] === DONE || (plan.stage[i] !== NEW_BASE && isNearer(stage, plan.stage[i]))));
+  return [...Map.groupBy(onwards, ([i]) => plan.stage[i])].map(endOf).sort((x, y) => y.chance - x.chance);
 }
 
-// ---- The moves of a row, by what he's holding
+// ---- What he can see of one
 /** What he can see of an item at a glance: its rarity, which sides have room, which of the others are taken by something he doesn't want, and whether Astrid's Creativity is in it. */
-function lookOf(s, limits) {
+export function lookOf(s, limits) {
   const { n } = s;
   const side = (type, junk, locked, closed = 0) => {
     const most = (limits[n.rarity]?.[type] ?? 0) + (n.fractured?.room === type ? 1 : 0);
@@ -201,92 +162,8 @@ function lookOf(s, limits) {
   return { rarity: n.rarity, prefix, suffix, closed, isMarked: Boolean(n.abyssalMark), isSocketed: Boolean(n.runeIn), key: [n.rarity, closed, Boolean(n.abyssalMark), Boolean(n.runeIn), prefix.open, suffix.open].join() };
 }
 
-/** The moves of these states, the most used first, each with its share of their plays and a state it's for (`n`). */
-function movesOf(map, states) {
-  const all = playsOf(states);
-  return [...Map.groupBy(states, (s) => moveOf(map, s.n))].map(([move, mine]) => ({ move, n: mine.reduce((a, b) => (b.visits > a.visits ? b : a)).n, share: playsOf(mine) / all })).sort((a, b) => b.share - a.share);
-}
-const playsOf = (states) => sum(states, (s) => s.visits);
-
-/** The states with one look. Those with something desecrated that he doesn't want are apart where that takes another move, because he can see that too. */
-function byLook(map, states) {
-  const halves = [true, false].map((desecrated) => states.filter((s) => s.desecrated > 0 === desecrated)).filter((half) => half.length);
-  const mains = halves.map((half) => movesOf(map, half)[0].move);
-  return mains.length > 1 && mains[0] !== mains[1] ? halves.map((half, i) => ({ states: half, desecrated: i === 0 })) : [{ states }];
-}
-
-/** The columns there could be, one for each look, and those of one rarity that `alike` gives the same put together. */
-function columnsOf(map, states, limits, alike) {
-  const looks = [...Map.groupBy(states.map((s) => ({ ...s, look: lookOf(s, limits) })), (s) => s.look.key).values()].flatMap((mine) => byLook(map, mine));
-  const same = (c, i) => { const [{ rarity, closed, isMarked, isSocketed }, main] = [c.states[0].look, movesOf(map, c.states)[0]]; return alike(main) ? [rarity, closed, isMarked, isSocketed, c.desecrated, main.move].join() : i; };
-  return [...Map.groupBy(looks.map((c, i) => ({ ...c, same: same(c, i) })), (c) => c.same).values()].map((all) => {
-    const mine = all.flatMap((c) => c.states);
-    const [{ rarity, closed, isMarked, isSocketed }] = mine.map((s) => s.look);
-    const isShut = (side) => mine.every((s) => s.look[side].open || s.look[side].dead);
-    return { rarity, closed, isMarked, isSocketed, desecrated: all[0].desecrated, looks: all.map(({ states: [{ look }] }) => ({ prefix: look.prefix.open, suffix: look.suffix.open })), dead: { prefix: isShut('prefix'), suffix: isShut('suffix') }, states: mine, plays: playsOf(mine), moves: movesOf(map, mine) };
-  });
-}
-
-/** How the plays of these columns follow each other: `[from][to]`, and `[from].length` columns. */
-function flowOf(plan, columns, visits) {
-  const of = new Map(columns.flatMap((c, k) => c.states.map((s) => [plan.index.get(s.n.key), k])));
-  const flow = columns.map(() => columns.map(() => 0));
-  for (const [i, k] of of) for (let e = plan.first[i]; e < plan.first[i + 1]; e++) if (of.has(plan.to[e])) flow[k][of.get(plan.to[e])] += (visits.get(i) ?? 0) * plan.odds[e];
-  return flow;
-}
-
-/** The columns in the order they come up: the likeliest way in, then each time the one that follows most often on the last. */
-function inOrder(columns, flow, starts) {
-  const left = new Set(columns.keys());
-  const order = [];
-  const best = (of) => [...left].reduce((a, b) => (of(b) > of(a) ? b : a));
-  while (left.size) {
-    const last = order.at(-1);
-    const next = last === undefined ? best((k) => starts[k]) : best((k) => flow[last][k] * 1e3 + starts[k] + sum(order, (o) => flow[o][k]));
-    order.push(next);
-    left.delete(next);
-  }
-  return order;
-}
-
-/** The arrows: whether a column `leads` on to the one after it, and the one way `back` that most of the others take, with how many `rounds` of it there are. */
-function arrowsOf(flow, reach) {
-  const likeliest = (k) => { const xs = flow[k].map((x, to) => (to === k ? 0 : x)); const most = Math.max(...xs); return most > 0 ? xs.indexOf(most) : undefined; };
-  const back = flow.flatMap((from, k) => from.map((x, to) => ({ from: k, to, x }))).filter(({ from, to }) => to < from).reduce((a, b) => (b.x > (a?.x ?? 0) ? b : a), undefined);
-  return { leads: (k) => likeliest(k) === k + 1, back: back && back.x >= OFTEN ? { from: back.from, to: back.to, rounds: 1 + back.x / reach[back.to] } : undefined };
-}
-
-/** What a row's moves are, by what he's holding: `columns` left to right, the way `back`, and the share of plays that's in none of them (`rest`). */
-function columnsIn(plan, map, start, { visits }, inside) {
-  const states = statesOf([...visits].map(([i, share]) => [plan.nodes[i], share]).filter(([, share]) => share > 0), map);
-  const begins = (some) => sum(some, (s) => start.get(plan.index.get(s.n.key)) ?? 0);
-  const all = sum(states, (s) => s.visits);
-  const firsts = new Set([...Map.groupBy(states, (s) => moveOf(map, s.n))].filter(([, mine]) => begins(mine) >= OFTEN).map(([move]) => move)); // the first moves of the ways in
-  const reachOf = (c) => { const mine = new Set(c.states.map((s) => plan.index.get(s.n.key))); return sum([...walked(plan, start, (i) => inside(i) && !mine.has(i), ROUGH).ends].filter(([i]) => mine.has(i)), ([, share]) => share); };
-  const worthDrawing = (alike) => columnsOf(map, states, plan.limits, alike).map((c) => ({ ...c, here: begins(c.states), reach: reachOf(c), share: c.plays / all })).filter((c) => c.share >= OFTEN || c.reach >= OFTEN);
-  const exact = worthDrawing((main) => main.share >= CERTAIN);
-  const some = exact.length > COLUMNS ? worthDrawing(() => true) : exact; // where there are too many, those that mostly take the same move are one
-  const weight = (c) => (c.here >= OFTEN ? 1 : 0) + Math.max(c.share, c.reach); // where he can come in always stays
-  const drawn = some.sort((a, b) => weight(b) - weight(a)).slice(0, COLUMNS);
-  const found = flowOf(plan, drawn, visits);
-  const order = inOrder(drawn, found, drawn.map((c) => c.here));
-  const flow = order.map((k) => order.map((to) => found[k][to]));
-  const { leads, back } = arrowsOf(flow, order.map((k) => drawn[k].reach));
-  const columns = order.map((k, i) => {
-    const { states: mine, moves, plays, ...c } = drawn[k];
-    const first = (m) => firsts.has(m.move) && begins(mine.filter((s) => moveOf(map, s.n) === m.move)) > 0;
-    const [main, ...others] = moves;
-    const own = flow[i][i] / plays >= LOOPS ? plays / (plays - flow[i][i]) : undefined;
-    const named = others.map((m) => ({ ...m, first: first(m) })).filter((m) => m.share >= OFTEN || m.first).sort((a, b) => b.first - a.first || b.share - a.share).slice(0, OTHERS);
-    const isIts = (s) => main.share < CERTAIN || moveOf(map, s.n) === main.move; // the few that need another aren't what the column says he's holding
-    const at = mine.flatMap((s) => (isIts(s) && start.has(plan.index.get(s.n.key)) ? [[s.n.key, start.get(plan.index.get(s.n.key))]] : []));
-    return { ...c, at: at.length ? likeliest(at) : [], main, others: named.sort((a, b) => b.share - a.share), certain: main.share >= CERTAIN, leads: leads(i), rounds: own };
-  });
-  return { columns, back, rest: Math.max(0, 1 - sum(columns, (c) => c.share)) };
-}
-
-// ---- The rows
-/** A plan ready to be told in rows: `root` is where it starts, `white` its white base, and `limits` how many affixes it can have, by rarity and side. The same for every item, so it's worth keeping. */
+// ---- All of them
+/** A plan ready to be told in stages: `root` is where it starts, `white` its white base, and `limits` how many affixes it can have, by rarity and side. The same for every item, so it's worth keeping. */
 export function planned(map, { root, white, limits }) {
   const bare = numbered(map, white);
   const starts = [root, white].filter((key) => bare.index.has(key)).map((key) => [bare.index.get(key), 1]);
@@ -295,24 +172,20 @@ export function planned(map, { root, white, limits }) {
 }
 
 /**
- * The rows of a `planned` one from the item `at` (`[[key, share]]`), one per stage it still has to get to. Each follows from exactly how the one above ends in the stage most
- * finished crafts go through, or one he `picked`: `picks` are the ways he asked to see, `[from, to]`. A row says what's `on` already, what's left `toGo`, how it `ends`, and its `columns` of moves.
+ * The stages of a `planned` one from the item `at` (`[[key, share]]`) on, the way most finished crafts go: the name of each, what's `on` already, what's left `toGo`, and how it `ends`. The next one
+ * starts from exactly how the one before ends. What he holds can be several things, and those that are over are none of it: there's nothing where that's all it can be.
  */
-export function stagesOf({ map, plan, wins, names }, at, picks = []) {
+export function stagesOf({ map, plan, wins, names }, at) {
   const rows = [];
-  let start = new Map(at.map(([key, share]) => [plan.index.get(key), share]));
+  const on = at.map(([key, share]) => [plan.index.get(key), share]).filter(([i]) => ![DONE, NEW_BASE, undefined].includes(plan.stage[i]));
+  let start = new Map(on.map(([i, share]) => [i, share / sum(on, ([, x]) => x)]));
   for (let stage = plan.stage[[...start.keys()][0]]; stage !== undefined && stage !== DONE && stage !== NEW_BASE;) {
     const here = stage;
-    const inside = (i) => plan.stage[i] === here;
-    const walk = walked(plan, start, inside);
-    const toGo = mean([...start].map(([i, share]) => [plan.nodes[i], share]), toGoOf);
-    const ends = endsOf(plan, walk.ends, { stage, toGo, wins, names, say: map.say });
-    const onwards = ends.filter((e) => e.kind === LANDS || e.kind === DONE);
-    const picked = onwards.find((e) => picks.some(([from, to]) => from === here && to === e.stage));
-    const next = picked ?? onwards.reduce((a, b) => (b.wins > (a?.wins ?? -1) ? b : a), undefined);
+    const ends = endsOf(plan, walked(plan, start, (i) => plan.stage[i] === here).ends, { stage, wins, names, say: map.say });
+    const next = ends.reduce((a, b) => (b.wins > (a?.wins ?? -1) ? b : a), undefined);
     const [has, locked] = JSON.parse(stage);
-    rows.push({ stage, on: has.map((key) => ({ name: names.get(key), fractured: key === locked })), toGo, ends: ends.map((e) => ({ ...e, followed: e === next, ...(e === picked && { picked: true }) })), ...columnsIn(plan, map, start, walk, inside) });
-    if (next?.kind === LANDS) start = new Map(next.at.map(([key, share]) => [plan.index.get(key), share / next.chance]));
+    rows.push({ stage, on: has.map((key) => ({ key, name: names.get(key), fractured: key === locked })), toGo: mean([...start].map(([i, share]) => [plan.nodes[i], share]), toGoOf), ends: ends.map(({ at: to, ...e }) => ({ ...e, followed: e.stage === next.stage })) });
+    if (next && next.stage !== DONE) start = new Map(next.at.map(([i, share]) => [i, share / next.chance]));
     stage = next?.stage;
   }
   return rows;

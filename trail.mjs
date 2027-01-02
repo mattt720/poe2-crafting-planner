@@ -31,7 +31,7 @@ export function stepOn(move, step) {
 /** The step a click on that result is, with what it `cost` and what he has `paid` by then. `used` is nothing where he didn't count a move he repeats. */
 export function clickedOn(card, picked, { used, cost, paid }, { names }, known) {
   const { name, plus, icons } = moveNamed(card.move, names);
-  const brings = bringsOf(picked, card, known).map(({ text, word, good }) => ({ text, word, good: word === MISS ? undefined : good })); // a miss can leave him further from done, and is still only a miss
+  const brings = bringsOf(picked, card, known).map(({ text, word, good, low }) => ({ text, word, good: word === MISS ? undefined : good, ...(low && { low }) })); // a miss can leave him further from done, and is still only a miss
   return { by: 'click', name: [name, plus].filter(Boolean).join(' '), icons: icons.slice(0, 1), used, brings, landed: Boolean(picked.finished || picked.room || [picked.lands, picked.locks, picked.nearer].some((got) => got?.length)), cost, paid };
 }
 
@@ -43,6 +43,8 @@ export function wentTo(move, to, isIts = true) {
 }
 /** Which step ahead has the item finished, where he only went back to look: until he does something new, it still is. Not one he took back as a wrong click. */
 export const doneAhead = (move) => { const { steps, on } = trailOf(move); const at = steps.findLastIndex((s, i) => i > on && s.was?.finished && !s.undone); return at > on ? at : undefined; };
+/** Whether that card is from a planner that told its answers apart by words that aren't on the page any more, or asked for a paste where there are pictures now. */
+export const isOldCard = (card) => Boolean(card?.mixed ? !card.looks : card?.results?.some((r) => r.tell !== undefined || r.vague));
 /** Whether he can't go anywhere now, or not by a click on card `number`, which may be gone already. */
 export const isShut = (move, number) => !move || Boolean(move.turning || move.solved) || move.sold !== undefined || (number ?? move.cards) !== move.cards;
 /** Whether he can take his last click back. A paste is the item as it is, so there's no way back past one, or past a plan made since. */
@@ -145,7 +147,8 @@ function named(s, before, after) {
 }
 /** In a few letters: the first it brought and the first it took, or else how often it was done. */
 function wordsFor({ brings, rest = MISS }, count, isMore) {
-  const [got, lost] = [true, false].map((good) => brings.filter((b) => b.word && Boolean(b.good !== false) === good));
+  const isLow = !brings.every((b) => b.low); // a roll that's too low is only worth a word where it's all there is
+  const [got, lost] = [true, false].map((good) => brings.filter((b) => b.word && !(isLow && b.low) && Boolean(b.good !== false) === good));
   if (got.some((b) => b.good) || lost.length) return [[got, true], [lost, false]].flatMap(([these, good]) => (these.length ? [{ text: `${these[0].word}${these.length > 1 ? ` +${these.length - 1}` : ''}`, good }] : []));
   return [{ text: count > 1 ? `×${digits(count)}${isMore ? '+' : ''}` : got[0]?.word ?? rest }];
 }

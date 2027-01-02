@@ -1,0 +1,21 @@
+diff --git a/packages/optimizer/src/markovReadout.ts b/packages/optimizer/src/markovReadout.ts
+index a4f7530..aa8e1b5 100644
+--- a/packages/optimizer/src/markovReadout.ts
++++ b/packages/optimizer/src/markovReadout.ts
+@@ -18,6 +18,7 @@ import type { MarkovOptions, MarkovResult } from './markovFromItem.ts';
+ import type { Answer, McProblem, Refuse } from './markovProblem.ts';
+ import type { CompiledAction } from './markovCompile.ts';
+ import { forEachOutcome } from './markovCompile.ts';
++import { offerValuer } from './markovOffer.ts';
+ import type { McLattice } from './markovLattice.ts';
+ import type { McSolved } from './markovSolve.ts';
+ 
+@@ -212,6 +213,8 @@ export function readOut(
+     return best ? bestOfEach(i, kindOf, kindOf(best)) : [];
+   } });
+   Object.defineProperty(table, 'orbs', { enumerable: false, value: (i: number): readonly RivalMove[] => (goalKeys.has(allStates[i]!) ? [] : bestOfEach(i, orbOf)) });
++  /** For measuring another way to play the same states: every move each has, and what it takes to cost one. Not enumerable, like `rivals`. */
++  Object.defineProperty(table, 'open', { enumerable: false, value: { compiled, costOf: (a: McAction) => actionCostOf(prices, a), valuer: (worth: Float64Array) => offerValuer(worth, l.widestOffer) } });
+ 
+   // The craft's own route: the walk any other root gets too, from the start (markovRoute.ts).
+   const { nodes, edges } = routeFrom(table, startIdx);

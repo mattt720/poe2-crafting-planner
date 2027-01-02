@@ -2,6 +2,7 @@
 // Nothing is worked out here but what's written on the item, and no odds.
 import { heldTierOf } from './engine/engine.mjs';
 import { digits, howLong, percent, TIME_NAMES, TIMED, unprovenLine, UNTIMED, warned } from './answer.mjs';
+import { doesOf } from './does.mjs';
 import { short } from './facts.mjs';
 import { CHEAPEST, nextTo, TIMES } from './pace.mjs';
 import { namedIn } from './plays.mjs';
@@ -16,7 +17,7 @@ const SMALL = 0.02; // of the materials: what costs less than this goes under "S
 const MOST = 8; // of them by name
 const SEEN = 0.005; // of all crafts: what fewer than this need isn't mentioned
 const HALF = 0.5; // of all crafts: what fewer than this need is a maybe
-const SURE = 0.995; // of them: what takes a rune socket is a maybe unless this many do
+const SURE = 0.995; // of them: what takes a rune socket is a maybe unless this many do. And a result this likely leaves nothing to ask
 const SELDOM = 0.05; // and what fewer than this need is only on hover, like what costs a craft that needs it less than PETTY of the total. Not what's dear enough to be named anyway
 const PETTY = 0.005;
 export const SHOWS = 0.05; // of a div: a smaller change in what's to go isn't shown
@@ -42,7 +43,6 @@ export const chanceOf = (p) => percent(p).replace('always', '100%').replace('.0%
 const hitOf = ({ hit }) => (hit ? chanceOf(hit).replace('under ', '<') : undefined);
 const RARE = 0.01; // of finished items: one with a dead fracture less often than this isn't worth a line
 const NEW_BASE = { name: 'New base', icons: ['base'] };
-const PASTE = { name: 'paste the item. The next move hangs on which unwanted affixes landed.', short: 'Paste it', icons: ['paste'] };
 const TAKES_OFF = /removes the desecrated mod/;
 /** The outline a base is drawn as. */
 const OUTLINES = [[/^Boots/, 'boots'], [/^Rings/, 'ring'], [/^Amulets/, 'amulet'], [/^(Ruby|Emerald|Sapphire|Diamond)/, 'jewel'], [/^(Body|Gloves|Helmets|Crest|Tower|Targes|Bucklers|Foci|Belts|Quivers)/, 'armour']];
@@ -64,7 +64,8 @@ const nextOf = (action, names) => { const { name, plus, icons } = moveNamed(acti
 // ---- The item
 const plain = (label) => label.replace(TIER, '');
 /** What the game calls some at length, in a word or two. */
-const BRIEFLY = [[/\bmovement speed while sprinting/i, 'sprint speed'], [/\bmovement speed/i, 'speed'], [/\beffect of socketed augment items/i, 'augment effect'], [/\bcooldown recovery rate/i, 'cooldown'], [/\ball maximum resistances/i, 'max res'], [/\bmaximum(?=[\w ]* resistance)/i, 'max']];
+const BRIEFLY = [[/\bmovement speed while sprinting/i, 'sprint speed'], [/\bmovement speed/i, 'speed'], [/\beffect of socketed augment items/i, 'augment effect'], [/\bcooldown recovery rate/i, 'cooldown'], [/\ball maximum resistances/i, 'max res'], [/\bmaximum(?=[\w ]* resistance)/i, 'max'],
+  [/\bflask (mana|life) recovery rate/i, '$1 Recovery'], [/\bflasks gain .*charges per second/i, 'Flask Charges']];
 /** What comes flat too, on the same item: "% Armour" and "Armour". */
 const IN_PERCENT = /^[\d.,()–-]+% increased (maximum (life|mana|energy shield)|armour|evasion rating|energy shield|physical damage)\b[^/]*$/i;
 /** An affix in a word or two: "+31% to Cold Resistance (T3)" is "Cold". */
@@ -230,7 +231,7 @@ export function heldRows({ item, craft, data, known, finished, rolled = {}, all 
     const wanted = wantedOn(side, craft.targets, data);
     const onIt = (w) => item.have.filter((h) => h.type === side && w.any.some((t) => t.text === h.text))[w.nth];
     const isOn = (w) => Boolean(onIt(w));
-    const gotRow = (w) => { const { text, fractured } = onIt(w); const { label } = w.any.find((t) => t.text === text); return row('got', rolled[text] ?? plain(label), ['Got it.', countsFrom(label)].filter(Boolean).join('\n'), { fractured: Boolean(fractured), is: fractured ? undefined : w.is }); };
+    const gotRow = (w) => { const { text, fractured } = onIt(w); const { label } = w.any.find((t) => t.text === text); return row('got', rolled[text] ?? plain(label), ['Got it.', countsFrom(label)].filter(Boolean).join('\n'), { fractured: Boolean(fractured), is: fractured ? undefined : w.is, word: wordOf(w.says) }); };
     const stillRow = (w) => row('still', w.says, `Still to get. ${w.tip}`, { is: w.is });
     const got = wanted.filter(isOn).map(gotRow);
     const closed = Array.from({ length: item.closed[`${side}es`] }, () => row('junk', 'Closed mark', "Its new affix can't be seen until it's reforged."));
@@ -242,7 +243,8 @@ export function heldRows({ item, craft, data, known, finished, rolled = {}, all 
     const [least, most] = item[`${side}es`];
     const others = lines?.filter((l) => l.kind === 'junk') ?? [];
     const seen = [...others.filter((l) => will.some((w) => isIt(w, l))).map((l) => ({ ...l, kind: 'got', tip: FOR_FLUX })), ...will.filter((w) => !others.some((l) => isIt(w, l)))]; // as he pasted them
-    const junk = lines ? others.filter((l) => !will.some((w) => isIt(w, l))) : [...Array.from({ length: least }, () => row('junk', `A ${side} you don't want`, 'Not one you need. Paste the item to see which.')), ...Array.from({ length: most - least }, () => row('maybe', `Maybe a ${side} you don't want`, 'It could have landed here. Paste the item to be sure.'))];
+    const low = (item.low ?? []).filter((m) => m.type === side).map((m) => row('junk', tooLow(m.says), `You need ${plain(m.says)}, so this one has to go.`));
+    const junk = lines ? others.filter((l) => !will.some((w) => isIt(w, l))) : [...low, ...Array.from({ length: Math.max(0, least - low.length) }, () => row('junk', `A ${side} you don't want`, 'Not one you need. Paste the item to see which.')), ...Array.from({ length: most - least }, () => row('maybe', `Maybe a ${side} you don't want`, 'It could have landed here. Paste the item to be sure.'))];
     const slots = slotsOn(side, wanted, craft);
     const emptyRow = () => (finished && !lines ? anyRow(side) : row('empty', `Empty ${side}`, `Room for one more ${side}.`));
     if (all) {
@@ -465,44 +467,91 @@ function closesOver({ move }, known) {
 }
 /** What a step says that brought nothing. */
 export const MISS = 'miss';
-/** What a result brings, each in a `word` too and with whether it's good: "+31% to Cold Resistance", "−35% increased Movement Speed". One that's neither says nothing of it: nothing he wants came or went. */
+const ROLL = /\d[\d.,]*%?(?: to \d[\d.,]*%?)?/; // the number an affix has
+/** A roll of something he wants that's too low, by the number it had to be: "Strength under 28". */
+export function tooLow(label) { const [least] = ROLL.exec(plain(label)) ?? []; const word = wordOf(label); return least ? `${word} under ${least}` : `A low ${word}`; }
+/** What a miss did to how many there are on each side. */
+const MOVED = { '1,0': 'Another prefix', '0,1': 'Another suffix', '1,1': 'One of each', '2,0': 'Two other prefixes', '0,2': 'Two other suffixes', '-1,0': 'A prefix went', '0,-1': 'A suffix went' };
+/** What's different about an item that landed nothing, for him to stop at. */
+function lookNow({ empty, full, bothOpen, green, freed, taken }) {
+  const count = (n, side) => `${n || 'no'} ${side}${n === 1 ? '' : 'es'}`;
+  if (freed) return `${[...new Set(freed.map((l) => `the low ${wordOf(l)}`))].join(' and ')} went`;
+  if (green) return green === 'came' ? 'a green affix is on it' : 'the green affix went';
+  if (empty) return bothOpen ? 'both sides have room now' : `a ${empty[0]} is empty now`;
+  if (full) return full.length > 1 ? 'both sides are full now' : `the ${full[0]}es are full now`;
+  return `it has ${count(taken[0], 'prefix')} and ${count(taken[1], 'suffix')} now`;
+}
+/**
+ * What a result brings, each in a `word` too and with whether it's good: "+31% to Cold Resistance", "Cold went". One that's neither says nothing of it: nothing he wants came or went. A roll that's
+ * too `low` is neither.
+ */
 export function bringsOf(r, card, known) {
   const better = r.finished || r.toGo <= card.was; // a resistance that's only good for a Flux can still be a step back. One he asked for is always good, and what it cost him is named beside it
   const further = better ? undefined : 'Still further from done than before.';
   const said = (text, tip, word = wordOf(text)) => ({ text: plain(text), word, good: better, tip: [tip, further].filter(Boolean).join('\n') || undefined });
-  const took = (text, tip) => ({ text: `−${plain(title(text)).replace(/^\+/, '')}`, word: `−${wordOf(text)}`, good: false, tip });
-  const good = [...(r.room ? [said(`Room for a third ${r.room}`, undefined, 'Room')] : []), ...r.lands.map((l) => ({ ...said(l, countsFrom(l)), good: true })), ...r.nearer.map((l) => said(l, 'Not one you asked for. A Flux turns it into one you want.')), ...r.locks.map((l) => said(`${l} is locked in`, undefined, wordOf(l)))];
-  const bad = [...(r.dead ? [{ text: 'Dead fracture', word: 'Dead fracture', good: false, tip: 'A fractured affix keeps one you want off for good.' }] : []), ...r.loses.map((l) => took(l)), ...r.farther.map((l) => took(l, 'Not one you asked for. A Flux would have turned it into one you want.'))];
-  if (good.length + bad.length) return [...good, ...bad];
+  const took = (label, tip) => ({ text: `${wordOf(label)} went`, word: `−${wordOf(label)}`, good: false, tip: [plain(label), tip].filter(Boolean).join('\n') });
+  const makes = r.makes?.length === 1 ? `a Flux makes it ${wordOf(r.makes[0])}` : 'for a Flux';
+  const good = [...(r.room ? [said(`Room for a third ${r.room}`, undefined, 'Room')] : []), ...r.lands.map((l) => ({ ...said(l, countsFrom(l)), good: true })), ...r.nearer.map((l) => ({ ...said(l, `${plain(l)}\nNot one you asked for. A Flux turns it into one you want.`), text: `${wordOf(l)} (${makes})` })), ...r.locks.map((l) => said(`${l} is fractured`, 'It stays for good.', wordOf(l)))];
+  const isSwapped = (l) => r.loses.includes(l) && Boolean(r.low?.includes(l)); // one he had came back too low
+  const low = (r.low ?? []).filter((l) => !isSwapped(l)).map((l) => ({ text: tooLow(l), word: `${wordOf(l)} too low`, low: true, tip: `You need ${plain(l)}.` }));
+  const bad = [...(r.dead ? [{ text: 'Dead fracture', word: 'Dead fracture', good: false, tip: 'A fractured affix keeps one you want off for good.' }] : []), ...r.loses.map((l) => (isSwapped(l) ? { ...took(l, 'A worse roll of it took its place.'), text: `${tooLow(l)} now` } : took(l))), ...r.farther.map((l) => took(l, 'Not one you asked for. A Flux would have turned it into one you want.'))];
+  if (good.length + low.length + bad.length) return [...good, ...low, ...bad];
   if (r.finished) return [{ text: 'Finished', word: 'Finished', good: true }];
   if (card.first || r.socketed) return [{ text: "It's in the socket", word: 'Socketed', good: true }];
-  if (card.over) return [{ text: 'Got one', word: 'New base', good: true }];
-  const neither = (text, tip = further, word = 'cleared') => [{ text, word, good: better || undefined, tip }];
+  if (card.over) return [{ text: 'Got a new base', word: 'New base', good: true }];
+  const neither = (text, tip, word = 'cleared') => [{ text, word, good: better || undefined, tip }];
   if (r.marks > 0) return neither(closesOver(card, known), "It keeps its slot until you reforge. Then it's a new affix, and fractured.", 'marked');
-  if (r.isMarked) return neither('The Mark is on', 'The next bone turns it into a desecrated affix, one of three to pick from.', 'marked');
-  if (r.cleared && TAKES_OFF.test(card.move)) return neither('The desecrated affix is gone');
-  const [before, after] = [card.item.junk, r.junk ?? card.item.junk].map(([low, high]) => low + high);
+  if (r.isMarked) return neither('The Mark is on', 'The next bone turns it into a green affix, one of three to pick from.', 'marked');
+  const missed = (text, tip) => [{ text, word: MISS, tip }];
+  if (r.now) return missed(`Nothing you want, but ${lookNow(r.now)}`);
+  if (r.cleared && TAKES_OFF.test(card.move)) return neither('The green affix is gone');
+  const [before, after] = [card.item.junk, r.junk ?? card.item.junk].map(([least, most]) => least + most);
+  if (r.moved) return after < before ? neither(MOVED[r.moved.join()]) : missed(MOVED[r.moved.join()]);
   if (!r.over && after < before) return neither("One you don't want is gone");
   if (!r.over && after === before && r.marks < 0) return neither('A closed mark is gone');
-  return [{ text: r.over || after === before ? 'Anything else' : 'Nothing you want', word: MISS, good: r.toGo <= card.was }];
+  return missed(r.chance >= SURE ? 'Done' : 'Something else', r.chance >= SURE ? undefined : 'Nothing you want came or went.');
 }
 
+/** One answer: what he got, in so many words, and on hover what comes next and what it leaves to pay. */
 function resultView(r, card, { money: { words }, names, div, known }) {
-  const change = r.toGo - card.was;
-  const shown = !card.over && !card.first && !r.finished;
   const brings = bringsOf(r, card, known);
-  const tell = r.tell && title(r.tell) !== brings[0].text ? title(r.tell.replace(TIER, '')) : '';
+  const next = r.finished ? undefined : r.over ? NEW_BASE : r.next && nextOf(r.next, names);
+  const change = card.over || card.first || r.finished ? undefined : changeIn(r.toGo - card.was, div);
+  const then = r.finished ? 'Then it\'s finished.' : next ? `Next: ${next.name}` : 'Next: that hangs on how it looks.';
+  const left = r.finished || card.first ? undefined : `${words(r.toGo)} to go${change ? `, ${change.n} ${change.unit} ${change.sign === '−' ? 'less' : 'more'}` : ''}`;
   return {
-    chance: chanceOf(r.chance), share: r.chance * 100, brings, tell: r.vague ? title([tell, 'paste it'].filter(Boolean).join(': ')) : tell, about: r.about && r.about !== r.tell ? title(r.about.replaceAll(TIERS, '')) : undefined, vague: Boolean(r.vague), good: Boolean(r.finished) || brings.some((b) => b.good && b.word !== MISS), finished: Boolean(r.finished),
-    change: shown ? changeIn(change, div) : undefined, changeTip: r.finished ? 'Nothing left to pay.' : `${words(r.toGo)} to go if this lands.`, next: r.finished ? undefined : r.vague ? PASTE : r.over ? NEW_BASE : nextOf(r.next, names),
+    chance: chanceOf(r.chance), share: r.chance * 100, brings, good: Boolean(r.finished) || brings.some((b) => b.good && b.word !== MISS && b.word !== 'cleared'), bad: brings.some((b) => b.good === false), finished: Boolean(r.finished),
+    next, tip: [...brings.map((b) => b.tip), then, left].filter(Boolean).join('\n'),
   };
 }
+
+// ---- Which of these is it
+const PLACES = { mark: ['The Mark', "The Mark of the Abyssal Lord."], closed: ['Closed mark', "What's under it can't be seen until you reforge."], green: ['Green one', "Desecrated, and you don't want it."], locked: ['Something else', "Fractured, and you don't want it."] };
+/** One place on a side of a small item: what it says, and what sort of thing it is. */
+function placeView({ kind, labels = [], green, crafted, fractured }) {
+  const word = [...new Set(labels.map(wordOf))].join(' or ');
+  const named = { got: word, low: `${word}, too low`, other: word }[kind] ?? PLACES[kind][0];
+  const says = [green && 'green', crafted && 'crafted'].filter(Boolean);
+  return { kind, text: `${named}${says.length ? ` (${says.join(', ')})` : ''}`, fractured: Boolean(fractured || kind === 'locked'), tip: PLACES[kind]?.[1] ?? labels.map(plain).join('\n') };
+}
+/** The small items he picks from where the next move hangs on how his looks: what's in each place on the sides that matter. The rune socket is there where that's what matters. `vague` is one where only the item itself can say, and `rest` how often it's none of them. */
+export function looksView(looks) {
+  const sideView = (type, side) => {
+    const [least, most] = side.junk;
+    const places = [...side.named.map(placeView), ...Array.from({ length: least }, () => ({ kind: 'junk', text: 'Something else' })), ...Array.from({ length: most - least }, () => ({ kind: 'maybe', text: 'Maybe another' }))];
+    return { name: `${title(type)}es`, places: [...places, ...Array.from({ length: Math.max(0, side.holds - places.length) }, () => ({ kind: 'none', text: 'Empty' }))] };
+  };
+  const shown = looks.slice(0, MOST_LOOKS);
+  const rest = 1 - shown.reduce((sum, l) => sum + l.chance, 0);
+  return { rest: rest >= 0.005 ? chanceOf(rest) : undefined, items: shown.map((l, look) => ({ look, rarity: l.rarity, vague: Boolean(l.vague), chance: chanceOf(l.chance), sides: [...['prefix', 'suffix'].flatMap((type) => (l[type] ? [sideView(type, l[type])] : [])), ...(l.rune === undefined ? [] : [{ name: 'Rune socket', places: [l.rune ? { kind: 'got', text: ASTRIDS } : { kind: 'none', text: 'Empty' }] }])] })) };
+}
+const MOST_LOOKS = 6; // more than that is no quicker than copying it
 
 /** What the odds count on, a line each with the rest on hover. */
 export function countsOn(card, { plan, money }) {
   const lines = [];
   const say = (text, tip) => lines.push({ text, tip });
-  if (SOCKETS.test(card.move)) say('Lets it hold two crafted affixes', "No socket yet? An Artificer's Orb first.");
+  if (SOCKETS.test(card.move)) say('Takes a rune socket', "No socket yet? An Artificer's Orb first.");
   if (card.keepsOne) say('Keep whichever is best below', "A bone offers three. The odds count on you keeping the one that's cheapest to finish from: one you want if it's there, or else the easiest to get rid of.");
   if (card.reroll !== undefined) say(card.reroll === Infinity ? 'Reroll unless one is wanted' : `Reroll if the best has over ${money.words(card.reroll)} to go`, 'Omen of Abyssal Echoes lets you reroll the three once.');
   if (/Omen of Whittling/.test(card.move)) say('Takes the lowest-level affix', "Even if it's one you want. The plan knows every level. If you're not sure which goes, paste the item.");
@@ -526,16 +575,25 @@ function pricesOf(move, { names, materials = [], craft, sheet }, { words }) {
 }
 
 const REFORGE = /^reforge the closed marks$/i;
+const HOW = /^(Mark|Socket) /; // what to put it on, which what it does leaves out
+/** Why this move: what each one you use can land and take, and how often. One that can't do either says what it's for by what comes after it. */
+export function whyOf({ lands = [], loses = [], then, over }, names) {
+  const some = (all, good) => all.filter(([, chance]) => chance >= 0.0005).map(([label, chance]) => ({ text: `${good ? '' : 'loses '}${wordOf(label)} ${chanceOf(chance)}`, good, tip: `${plain(label)}\nFor each one you use.` }));
+  if (lands.length || loses.length) return [...some(lands, true), ...some(loses, false)];
+  return !over && then ? [{ text: `Then ${moveNamed(then, names).name}`, tip: `It can't land one you want by itself. What does is next:\n${nextOf(then, names).name}` }] : [];
+}
 /** One card: the move, what can come of it, and where that leaves him. `known` are the lines he pasted. */
 export function cardView(card, facts, swap, known) {
   const { names, solved: { plan }, div, chaos } = facts;
   const money = moneyIn({ div, chaos });
   if (card.finished) return { finished: true };
   const mine = swap ? instead(card, swap) : card;
-  const isOrb = !card.first && !card.over && !REFORGE.test(mine.move) && !SOCKETS.test(mine.move);
+  const named = { ...moveNamed(mine.move, names), ...(card.first && { note: 'Socket it in the base first' }) };
+  const does = (card.first ? mine.move.split(' + ') : [mine.move]).map((move) => doesOf(move, { open: card.item.open, isMarked: Boolean(card.item.abyssalMark) }));
+  const isAsked = mine.results.length > 0 && !(mine.results[0].chance >= SURE);
   return {
-    lead: isOrb ? (card.repeats ? 'Keep using' : 'Use one') : undefined, asks: card.repeats ? 'Stop when you get' : isOrb ? 'What did you get?' : undefined,
-    ...moveNamed(mine.move, names), ...(card.first && { note: 'Socket it in the base first' }), cost: card.first ? undefined : money.inChaos(card.cost), about: pricesOf(mine.move, facts, money) ?? (card.over ? 'Start again on a clean white one.' : REFORGE.test(mine.move) ? 'One reforge opens every closed mark.\nEach becomes a new affix, fractured. After it no Hide or Fracturing Orb works.' : undefined), repeats: card.repeats ? digits(card.uses) : undefined, lines: [...(mine.why ? [mine.why] : []), ...(card.over && plan.drop ? [{ text: 'Not worth saving', tip: plan.drop }] : []), ...countsOn(mine, { plan, money })],
+    asks: card.repeats ? 'Keep using it until you see one of these' : isAsked ? 'What did you get?' : undefined, why: isAsked && !card.repeats && mine.lands?.length ? [] : whyOf(mine, names), // on its answers already
+    ...named, does: does.filter(Boolean).join('. '), ...(HOW.test(named.note) && { how: named.note }), cost: card.first ? undefined : money.inChaos(card.cost), about: pricesOf(mine.move, facts, money) ?? (card.over ? 'Start again on a clean white one.' : REFORGE.test(mine.move) ? 'One reforge opens every closed mark.\nEach becomes a new affix, fractured. After it no Hide or Fracturing Orb works.' : undefined), repeats: card.repeats ? digits(card.uses) : undefined, lines: [...(mine.why ? [mine.why] : []), ...(card.over && plan.drop ? [{ text: 'Not worth saving', tip: plan.drop }] : []), ...countsOn(mine, { plan, money })],
     results: mine.results.map((r) => resultView(r, card, { money, names, div, known })), rest: mine.rest >= 0.005 ? chanceOf(mine.rest) : undefined, toGo: money.inDiv(card.toGo), closed: card.item.closed.prefixes + card.item.closed.suffixes > 0,
   };
 }

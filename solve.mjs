@@ -7,6 +7,8 @@ import * as E from './engine/engine.mjs';
 
 import { fluxTable, fluxesFor, rollsAs } from './fluxes.mjs';
 import { handOf, isAt, isOneMove } from './moves.mjs';
+import { itemsLike, looksIn, seenIn } from './lines.mjs';
+import { linesFor } from './recipe.mjs';
 import { isTimed, paced, weightOf, wholeOf, withTime } from './pace.mjs';
 import { itemsWith, planned, stagesOf } from './stages.mjs';
 import { packPlan, unpackPlan } from './packed.mjs';
@@ -445,6 +447,11 @@ export const fluxesOf = ({ craft, sheet, doubt }) => fluxesFor(craft, doubt?.voi
  */
 export const solve = (job, said) => solveWith(job, fluxesOf(job), said);
 
+/** The lines of Whole plan for a craft `solve` was asked to `keep`, out of the table it left (recipe.mjs). None for an item with something fractured on it that took a solve of its own. */
+export const linesOf = (job, kept, seconds) => (kept.own ? { stages: {} } : linesFor(leftBy(job, kept), seconds));
+/** What a solve left behind, as table.mjs takes it. */
+export const leftBy = (job, kept) => ({ plan: kept.plan, open: openPlan(job, kept), data: dataFor(job, fluxesOf(job)), apart: namedApart });
+
 const dataFor = ({ craft, doubt }, fluxes) => gameData([...craft.targets.map((t) => t.modId), ...fluxes.flatMap((f) => f.takes)], doubt, craft.targets.filter((t) => t.either).map((t) => t.modId));
 
 /** The lowest level a bone on the Mark offers, in hundredths of the item's: that share of it, but never above `markFloorMost`. Half a level under that one, so rounding doesn't leave it out. */
@@ -641,16 +648,20 @@ const inThread = (job, signal, { kept, far, ...turn } = {}) => new Promise((reso
     let worker;
     try { worker = new Worker(new URL(import.meta.url), { workerData: { job: kept ? { ...job, keep: true } : job, says: Boolean(far) }, resourceLimits: { maxOldGenerationSizeMb: mostFor() } }); } catch (e) { free(); reject(e); return; }
     const stop = () => worker.terminate();
+    const listed = Promise.withResolvers();
+    listed.promise.catch(() => {}); // nobody hears that one where it's the solve itself that failed
     let left = false;
-    const leave = () => { if (!left) free(); left = true; };
-    worker.on('message', ({ percent, plan, ...result }) => {
+    const leave = () => { if (!left) free(); left = true; listed.resolve(undefined); };
+    worker.on('message', ({ percent, plan, lists, ...result }) => {
       if (percent !== undefined) { far(percent / 100); return; }
+      if (lists) { listed.resolve(lists); return; }
       if (!plan) { resolve(result); return; }
-      const walk = walkIn(new Worker(new URL(import.meta.url), { workerData: { opens: { job, plan } } }));
+      signal?.removeEventListener('abort', stop); // it goes on for the lines, for as long as the plan is there
+      const walk = walkIn(new Worker(new URL(import.meta.url), { workerData: { opens: { job, plan } } }), { listed: listed.promise, stop });
       kept(walk);
       resolve({ ...result, walk });
     });
-    worker.once('error', (e) => (e.code === 'ERR_WORKER_OUT_OF_MEMORY' ? resolve(TOO_BIG) : reject(e)));
+    worker.once('error', (e) => { if (e.code === 'ERR_WORKER_OUT_OF_MEMORY') resolve(TOO_BIG); else { reject(e); listed.reject(e); } });
     worker.once('exit', leave);
     signal?.addEventListener('abort', stop);
   };
@@ -658,12 +669,20 @@ const inThread = (job, signal, { kept, far, ...turn } = {}) => new Promise((reso
 });
 
 /**
- * A plan that was kept, in a thread of its own: `card` for the item at `at` (moves.mjs), the `stages` from there on and the items `having` one affix more or less (stages.mjs), whether it `fits` one that another plan had there, with one move for
- * everything it could be, `find` for an item he pastes (openPlan), `pack` for one
+ * A plan that was kept, in a thread of its own: `card` for the item at `at` (moves.mjs), the `stages` from there on with his own item as their lines see it, the items `having` one affix more or less (stages.mjs)
+ * and those that look `like` a line (lines.mjs), whether it `fits` one that another plan had there, with one move for everything it could be, `find` for an item he pastes (openPlan), `pack` for one
  * to keep with a saved craft (packed.mjs), and `close`, once that's done. It isn't the one
  * that solved it, because that one never gives its memory back: 3.5 GB for six affixes, where the plan itself takes some 30 MB.
+ * That one is still looking for the `lists` of Whole plan (recipe.mjs) when this is there: `listed` is there until it's done, and `stop` ends it. A plan from disk has the ones it was kept with, and `relist` solves it
+ * again for them where it has none.
  */
-function walkIn(worker) {
+function walkIn(worker, { lists, listed, stop = () => {} } = {}) {
+  const found = { lists };
+  const closing = new AbortController();
+  closing.signal.addEventListener('abort', stop);
+  /** Has the lines that are coming, once they're there. Whoever waits for that hears what went wrong. */
+  const look = (coming) => { const done = coming.then((all) => { found.lists = all; }).finally(() => { found.listed = undefined; }); done.catch(() => {}); found.listed = done; return done; };
+  if (listed) look(listed);
   const waiting = new Map();
   const gone = () => new Error('That plan is gone. Paste your item to go on.');
   let [asked, ended] = [0, false];
@@ -673,10 +692,20 @@ function walkIn(worker) {
   const ask = (what, value) => new Promise((resolve, reject) => { if (ended) { reject(gone()); return; } asked += 1; waiting.set(asked, { resolve, reject }); worker.postMessage({ id: asked, what, value }); });
   let packing = Promise.resolve();
   const pack = () => { const packed = ask('pack'); packing = Promise.allSettled([packing, packed]); return packed; };
-  return { card: (at) => ask('card', at), stages: (at, picks) => ask('stages', { at, picks }), having: (at, key, on) => ask('having', { at, key, on }), fits: (at, item) => ask('fits', { at, item }), find: (held) => ask('find', held), pack, close: () => packing.then(() => worker.terminate()) };
+  return {
+    get lists() { return found.lists; }, get listed() { return found.listed; }, relist: () => found.listed ?? look(ask('job').then((job) => listedAgain(job, closing.signal))),
+    card: (at) => ask('card', at), stages: (at) => ask('stages', at), having: (at, key, on) => ask('having', { at, key, on }), like: (stage, list, line) => ask('like', { stage, list, line }), fits: (at, item) => ask('fits', { at, item }),
+    find: (held) => ask('find', held), pack, close: () => { closing.abort(); return packing.then(() => worker.terminate()); },
+  };
 }
-/** A plan that was packed, the same way. */
-export const walkAgain = (packed) => walkIn(new Worker(new URL(import.meta.url), { workerData: { packed } }));
+/** The lines of a craft that was solved before, `job` being exactly what it was solved with. */
+async function listedAgain(job, signal) {
+  const { walk, failed } = await inThread(job, signal, { first: 1, kept: () => {} });
+  if (failed) throw new Error(failed);
+  try { await walk.listed; return walk.lists; } finally { walk.close(); }
+}
+/** A plan that was packed, the same way, with the `lists` it was kept with. */
+export const walkAgain = (packed, lists) => walkIn(new Worker(new URL(import.meta.url), { workerData: { packed } }), { lists });
 
 /**
  * Solves one craft in a thread of its own. While an emotion can land a wanted modifier, the engine never spends one just to take a
@@ -708,6 +737,8 @@ if (!isMainThread && workerData?.job) {
   Date.now = () => { const { user, system } = process.threadCpuUsage(); return began + (user + system) / 1000; };
   const { kept, ...result } = solve(workerData.job, workerData.says ? percents((percent) => parentPort.postMessage({ percent })) : undefined);
   parentPort.postMessage({ ...result, plan: kept });
+  const lists = kept && linesOf(workerData.job, kept);
+  if (lists) parentPort.postMessage({ lists });
 }
 if (!isMainThread && workerData?.opens) answerFrom(workerData.opens);
 if (!isMainThread && workerData?.packed) answerFrom(unpackPlan(workerData.packed));
@@ -717,15 +748,17 @@ function answerFrom({ job, plan }) {
   const open = openPlan(job, plan);
   let { map } = open;
   const told = new WeakMap(); // each map ready to be told in rows, once he looks
-  const ready = () => { if (!told.has(map)) told.set(map, planned(map, { root: open.at, white: open.white, limits: open.limits })); return told.get(map); };
+  const ready = () => { if (!told.has(map)) { const held = planned(map, { root: open.at, white: open.white, limits: open.limits }); told.set(map, { held, look: seenIn(held) }); } return told.get(map); };
   const placesAt = (at = [[open.at, 1]]) => at.map(([key, share]) => [key === 'white' ? open.white : key, share]);
   const knows = (places) => { const keys = places.map(([key]) => key); map = keys.every((key) => map.nodes.has(key)) ? map : open.reach(keys) ?? map; return keys.every((key) => map.nodes.has(key)); };
   const does = {
-    card: (at) => { const places = placesAt(at); return knows(places) ? handOf(map, places) : undefined; },
+    card: (at) => { const places = placesAt(at); return knows(places) ? handOf(map, places, open.limits) : undefined; },
     fits: ({ at, item }) => { const places = placesAt(at); return knows(places) && isAt(map, places, item) && (!isOneMove(map, places) || new Set(places.map(([key]) => map.nodes.get(key)).map((n) => (isOver(n) ? OVER : map.act(n)))).size === 1); },
-    having: ({ at, key, on }) => { const places = placesAt(at); return knows(places) ? itemsWith(ready(), places, key, on) : undefined; },
-    stages: ({ at, picks = [] }) => { const places = placesAt(at); return knows(places) ? stagesOf(ready(), places, picks) : undefined; },
+    having: ({ at, key, on }) => { const places = placesAt(at); return knows(places) ? itemsWith(ready().held, places, key, on) : undefined; },
+    stages: (at) => { const places = placesAt(at); if (!knows(places)) return undefined; const { held, look } = ready(); const stages = stagesOf(held, places); return { stages, mine: places.map(([key, share]) => ({ key, share, seen: look(map.nodes.get(key)) })), looks: stages.length ? looksIn(ready(), stages[0].stage) : [] }; },
+    like: ({ stage, list, line }) => itemsLike(ready(), stage, list, line),
     find: (held) => { const found = open.find(held); if (!found) return undefined; map = found.map; return { at: [[found.at, 1]], instead: found.instead, grew: found.grew }; },
+    job: () => job,
     pack: () => packPlan({ job, plan, map, at: open.at }),
   };
   parentPort.on('message', ({ id, what, value }) => {

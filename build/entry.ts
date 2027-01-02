@@ -14,10 +14,11 @@ import { runSolve } from './src/lib/solve.ts';
 import { limitsFor } from './src/lib/searchEffort.ts';
 import { isSettled, itemModsFrom, readPastedItem } from './src/lib/pasteItem.ts';
 import { orbText } from './src/lib/orbNames.ts';
+import { actionLabel } from './src/lib/engineMap.ts';
 import { gearSearch, loadGearTrade, slotsOfTargets } from './src/lib/gearTrade.ts';
 import { tradeUrl } from './src/lib/tradeLink.ts';
 
 export {
-  ASTRIDS, CATALYST_TAGS, RULES, aldurEats, chaosRemovalProbability, exaltProbability, gearSearch, heldTierOf, indexPatch, indexPrices, isSettled, itemModsFrom, limitsFor, limitsOf, listingOf, loadGearTrade, locateItem,
+  ASTRIDS, CATALYST_TAGS, RULES, actionLabel, aldurEats, chaosRemovalProbability, exaltProbability, gearSearch, heldTierOf, indexPatch, indexPrices, isSettled, itemModsFrom, limitsFor, limitsOf, listingOf, loadGearTrade, locateItem,
   orbText, readPastedItem, routeFor, runeRoute, runSolve, shipModsFile, sideLimit, slotsOfTargets, takesCatalysts, tradeUrl, withRunes,
 };

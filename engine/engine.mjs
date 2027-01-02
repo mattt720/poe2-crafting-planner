@@ -10774,6 +10774,7 @@ function readOut(p, l, s, opts, bones, fail, banded) {
     return best ? bestOfEach(i, kindOf, kindOf(best)) : [];
   } });
   Object.defineProperty(table, "orbs", { enumerable: false, value: (i) => goalKeys.has(allStates[i]) ? [] : bestOfEach(i, orbOf2) });
+  Object.defineProperty(table, "open", { enumerable: false, value: { compiled, costOf: (a) => actionCostOf(prices, a), valuer: (worth2) => offerValuer(worth2, l.widestOffer) } });
   const { nodes, edges } = routeFrom(table, startIdx);
   const holdings = startCandidates({
     list,
@@ -14533,6 +14534,7 @@ export {
   ASTRIDS,
   CATALYST_TAGS,
   RULES,
+  actionLabel,
   aldurEats,
   chaosRemovalProbability,
   exaltProbability,

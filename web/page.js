@@ -38,7 +38,7 @@ async function ask(what, given) {
 }
 /** The same for what changes the page. What's wrong with the asking goes above it. */
 async function send(what, given = {}) {
-  if ((['pick', 'back', 'step'].includes(what) || given.does === 'land' || given.does === 'affix' || given.does === 'narrow') && performance.now() - cardFrom < SETTLES) return; // the second click of a double one lands on the next card
+  if ((['pick', 'look', 'back', 'step'].includes(what) || given.does === 'line' || given.does === 'affix') && performance.now() - cardFrom < SETTLES) return; // the second click of a double one lands on the next card
   if (what === 'reset' || what === 'undo') { if (performance.now() - barFrom < SETTLES) return; barFrom = performance.now(); } // and here on the button that takes its place
   acts += 1;
   document.body.classList.remove('reading'); // whatever it was reading is dropped

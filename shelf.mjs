@@ -24,8 +24,8 @@ export class Shelf {
       if (savedCrafts().some((s) => s.id === id)) keepPart(id, part, value); // he may have deleted it by now
     }).catch((e) => { this.#filed.delete(name); this.log(e); });
   }
-  /** That plan has grown since, so it's kept again the next time. */
-  grew(solved) { for (const [name, one] of this.#filed) if (one === solved) this.#filed.delete(name); }
+  /** That plan has more to it since, so it's kept again the next time. */
+  grew({ walk }) { for (const [name, one] of [...this.#filed]) if (one && one.walk === walk) this.#filed.delete(name); }
   /** Once everything so far is on disk. */
   done() { return this.#filing; }
 
@@ -34,9 +34,9 @@ export class Shelf {
     const packed = partOf(id, part);
     if (!packed) return undefined;
     try {
-      const { plan, ...solved } = unpackSolved(packed, league) ?? {};
+      const { plan, lists, ...solved } = unpackSolved(packed, league) ?? {};
       if (!solved.facts) return undefined;
-      const open = { ...solved, walk: plan && walkAgain(plan) };
+      const open = { ...solved, walk: plan && walkAgain(plan, lists) };
       this.#filed.set(`${id}.${part}`, open);
       return open;
     } catch (e) { this.log(e); return undefined; } // half a file, say

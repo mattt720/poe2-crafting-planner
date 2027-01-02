@@ -73,7 +73,7 @@ export const isPlanFor = ({ job }, { target }) => job.target.level === target.le
 /** Whether he's part of the way through: the item in his hand isn't finished, and isn't a white base he has only just bought either. */
 export const isBegun = ({ card, finished, spent, job: { facts } }) => Boolean(card && !finished && (card.item.rarity !== 'normal' || spent.div > facts.startCost / facts.div));
 /** Whether a paste leaves out what he's used since the last card: not if it's the one the card asked for, or the item is finished. */
-export const isUncounted = (move) => (move.card?.waiting || move.finished ? move.spent.atLeast : true);
+export const isUncounted = (move) => (move.card?.waiting || move.card?.looks || move.finished ? move.spent.atLeast : true);
 /** What a plan says once `asked`, or nothing where he's gone on to something else and it's been let go of. */
 export const unless = async (isGone, asked) => { try { return await asked; } catch (e) { if (isGone()) return undefined; throw e; } };
 /** Whether a plan is good for the next white base: not one that lets a dead fracture through because his last item had it, nor one an earlier planner made. */

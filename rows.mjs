@@ -76,7 +76,7 @@ function added(from, to) {
   return to.present.filter((m) => { const k = left.indexOf(keyOf(m)); if (k >= 0) left.splice(k, 1); return k < 0; });
 }
 /** Those of them that are wanted: not another of the choices `from` already had one of. */
-const landed = (from, to, say) => added(from, to).filter((m) => !from.present.some((x) => choicesWith(m, say)?.includes(keyOf(x))));
+export const landed = (from, to, say) => added(from, to).filter((m) => !from.present.some((x) => choicesWith(m, say)?.includes(keyOf(x))));
 
 /** What a move did that the craft wants, by name: modifiers that land, resistances that take it `nearer`, ones that get locked in, room for a third, and Astrid's Creativity `socketed`. A Flux that has more to do hasn't landed anything, unless it could take a hybrid or an element: then which it took matters, and Chaos has landed either way. */
 function gained(from, to, say) {
