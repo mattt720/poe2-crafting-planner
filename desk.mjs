@@ -40,6 +40,9 @@ export class Desk {
   #costed = new Costed(); // the versions of the item he asked about last
   #later = new Map(); // the plans being made for crafts he keeps, by the craft (#planLater)
   #turn = inTurn(() => this.open());
+  #doing = new Set(); // what he asked for and isn't done
+  #leaving = Promise.withResolvers();
+  #isLeaving = false; // the program is stopping
   #shelf; #far; #trends;
   #vaal = new VaalPage({ data: this.#data, league: () => this.#state.market?.league, changed: () => this.changed() });
   #whole = new Whole({ move: () => this.#state.move, put: (part) => this.#in('move', part), turnTo: (at, how) => this.#turnTo(at, how), list: (job) => this.#list(job) });
@@ -68,7 +71,7 @@ export class Desk {
     this.changed();
   }
   /** Finds them again, for one from disk that has none. */
-  async #list({ walk }) { const found = walk.relist(); this.changed(); try { await found; } finally { this.#listed(walk); } }
+  async #list({ walk }) { const found = walk.relist(); this.changed(); try { await Promise.race([found, this.#leaving.promise]); } finally { this.#listed(walk); } }
   #in(place, part) { this.#set({ [place]: { ...this.#state[place], ...part } }); }
 
   /** Fetches what there is to know before anything is crafted: the prices, and what's newer than the planner's records. */
@@ -80,8 +83,22 @@ export class Desk {
     } catch (e) { if (!isPlain(e)) throw e; this.#set({ noPrices: e.message }); }
   }
 
-  /** Lets go of everything, for when the program stops. It's done once what he saved is on disk. */
-  close() { for (const place of PLACES) this.#solving(place)?.stop?.abort(); for (const { stop } of this.#later.values()) stop.abort(); for (const walk of this.#walks) { this.#closed.add(walk); walk.close(); } this.#walks = new Set(); return this.#shelf.done(); }
+  /**
+   * Lets go of everything, for when the program stops. It's done once what he clicked last and what he saved is on disk: a step is only kept when its next card
+   * is there, and that comes from a plan. Nothing is solved any more.
+   */
+  async close() {
+    this.#isLeaving = true;
+    this.#leaving.resolve();
+    for (const place of PLACES) this.#solving(place)?.stop?.abort();
+    for (const { stop } of this.#later.values()) stop.abort();
+    while (this.#doing.size) await Promise.allSettled(this.#doing);
+    for (const walk of this.#walks) { this.#closed.add(walk); walk.close(); }
+    this.#walks = new Set();
+    await this.#shelf.done();
+  }
+  /** What stops a solve. While the program is stopping that's stopped before it starts. */
+  #stopper() { const stop = new AbortController(); if (this.#isLeaving) stop.abort(); return stop; }
 
   /** What's being solved for one of the places on the desk, or was. */
   #solving(place) { return place === 'solved' ? this.#state.solved : this.#state[place]?.solved; }
@@ -96,11 +113,17 @@ export class Desk {
   // ---- What he can do
   /** Does one of the things a page can ask for. An Error says what's wrong with the asking. */
   async do(what, given = {}) {
+    const doing = this.#do(what, given);
+    if (AT_ONCE.includes(what)) { await doing; return; } // nothing of his is lost with those
+    this.#doing.add(doing);
+    try { await doing; } finally { this.#doing.delete(doing); }
+  }
+  async #do(what, given) {
     if (!Object.hasOwn(Desk.CAN, what)) throw new Error("I don't know how to do that.");
     const turn = !AT_ONCE.includes(what) && this.#turn(Object.values(given).some((x) => /^[\d.]+c$/.test(x))); // chaos counts at the prices of now, and not of when he pasted
     if (turn) await turn;
     await Desk.CAN[what](this, given);
-    await this.#whole.fill();
+    if (!this.#isLeaving) await this.#whole.fill();
   }
 
   static CAN = {
@@ -252,7 +275,7 @@ export class Desk {
    */
   async #work(place, job, also = {}, more = {}, { feeds, isQuick } = {}) {
     this.#solving(place)?.stop?.abort();
-    const stop = new AbortController();
+    const stop = this.#stopper();
     const mine = { job, stop, since: Date.now(), ...more };
     const put = (solved, rest) => this.#set({ ...rest, ...(place === 'solved' ? { solved } : { [place]: { ...this.#state[place], solved } }) });
     put(mine, also); // only now: by the time it's done he may be looking at something else
@@ -278,7 +301,7 @@ export class Desk {
     const modOf = this.#modIn(target);
     const worst = Object.fromEntries(Object.entries(tiersOf({ ...job.asked, given: job.asked.given }, modOf)).map(([name, tiers]) => [name, tiers.worst]));
     const choices = choicesFor(target, locks, modOf, worst);
-    const stop = new AbortController();
+    const stop = this.#stopper();
     const { signal } = stop;
     const far = inClimb(this.#far.follow('solved', stop));
     const unpriced = new Set();
@@ -382,7 +405,7 @@ export class Desk {
   /** Solves the version on the page again, for what a quick solve for its cost left out: the guesses about it (`odds`), a plan to walk through (`steps`), or one at another `time` setting, which goes on the page if it `fits`. Says whether it got to the end. */
   async #solveAgain(job, why, fits = () => true) {
     const { solved } = this.#state;
-    const stop = new AbortController();
+    const stop = this.#stopper();
     const isOdds = why === 'odds';
     this.#set({ solved: { ...solved, stop, since: Date.now(), weighing: why, timing: job.settings.time } });
     const { facts, walk, error } = await this.#solved(isOdds ? job : quickly(job), stop.signal, { feeds: solved.climb.feeds, first: isOdds ? undefined : URGENT, said: this.#far.follow('solved', stop) });
@@ -494,7 +517,7 @@ export class Desk {
   /** Looks which of the steps by another plan this one has a place for, one look at a time however fast he clicks on. */
   async #fit() {
     const { job } = this.#state.move;
-    const isGone = () => this.#state.move?.job !== job;
+    const isGone = () => this.#isLeaving || this.#state.move?.job !== job;
     if (this.#fitting === job) return;
     this.#fitting = job;
     try {
@@ -636,8 +659,8 @@ export class Desk {
     const others = kept ? this.#wantedCrafts().filter((s) => isSameItem(s, kept) && !isSame(s, kept)) : []; // it sells for as much at any time setting
     if (kept) for (const one of [kept, ...others]) this.#trends.sells(one, typed, market); else this.#in('craft', { sells: withSells(sells, nameOf(target), sellsFrom(typed, market)) });
   }
-  /** Keeps what's on Versions now, if it's one of a craft he keeps. */
-  #keepUp() { const { solved } = this.#state; const kept = this.#keptCraft(); if (kept && (solved.walk || !isCostAsIn(kept, this.#about(solved)))) this.#keepPlan(solved, kept); }
+  /** Keeps what's on Versions now, if it's one of a craft he keeps. While the program is stopping only with its plan, because there's no making that later: the one he has stays. */
+  #keepUp() { const { solved } = this.#state; const kept = this.#keptCraft(); if (kept && (solved.walk || (!this.#isLeaving && !isCostAsIn(kept, this.#about(solved))))) this.#keepPlan(solved, kept); }
   /** What's written down of a solved craft: how he asked for it, and what it comes to. */
   #about(solved) {
     const craft = { ...this.#state.craft, ...solved.job.asked }; // with the ones he had crossed off then, whatever Craft says by now
@@ -667,7 +690,7 @@ export class Desk {
   /** Makes the plan of a version that was only costed, for the craft he keeps of it, whatever he does meanwhile. Until it's there that craft has its costs and no plan. */
   #planLater(id, solved) {
     if (this.#state.move?.id === id) this.#noLater(id); else this.#filePlan(id, undefined); // the one from before isn't what this costs
-    const stop = new AbortController();
+    const stop = this.#stopper();
     const done = this.#planFor(id, solved, stop.signal);
     this.#later.set(id, { stop, done });
     done.then((made) => made && this.#linesFor(id, made, stop.signal)).catch(this.log);

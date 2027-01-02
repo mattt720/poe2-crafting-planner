@@ -6,6 +6,7 @@ import { vaalPage } from './vaal.js';
 import { bar, continuePage, craftPage, footer, materialsPage, movePage, outcomeOf, savedPage, versionsPage, workingFor } from './pages.js';
 
 const KEY = location.hash.slice(1);
+const MINE = crypto.randomUUID(); // this window's name, so that the program knows which one says goodbye
 const NAME = document.title;
 const GONE = 5_000; // ms without the program before the page says it has stopped
 const SETTLES = 400; // ms a new card has to be there before a click on it, on Back or on a step counts
@@ -136,7 +137,7 @@ const lastCraft = () => (state.move ? 'move' : state.versions ? 'versions' : 'cr
 
 setInterval(() => { for (const clock of document.querySelectorAll('[data-since]')) clock.textContent = timeFrom(Number(clock.dataset.since)); }, 1000);
 
-const live = new EventSource(`/live?key=${encodeURIComponent(KEY)}`);
+const live = new EventSource(`/live?key=${encodeURIComponent(KEY)}&name=${MINE}`);
 let quiet;
 live.onmessage = (e) => {
   clearTimeout(quiet);
@@ -153,6 +154,7 @@ live.addEventListener('far', (e) => {
   sayOnTaskbar();
 });
 live.addEventListener('broke', (e) => { clearTimeout(quiet); [gone, problem] = [false, JSON.parse(e.data)]; draw(); });
+window.addEventListener('pagehide', () => navigator.sendBeacon(`/do?key=${encodeURIComponent(KEY)}`, JSON.stringify({ what: 'bye', given: { name: MINE } }))); // closed with the X, so the program can go too
 live.addEventListener('elsewhere', () => { live.close(); window.close(); });
 live.onerror = () => { clearTimeout(quiet); quiet = setTimeout(() => { gone = true; draw(); }, GONE); };
 

@@ -44,10 +44,10 @@ GOOD TO KNOW
 - It goes online for prices, patch posts and its own updates only: GGG's sites and GitHub.
 - It updates itself: each time you open it, it gets the newest version, if there is one. Your crafts and settings stay.
   The bottom of the window says which version you have. If a newer one comes out while it's open, that line turns amber:
-  close it, and open it again after a minute.
+  close it, and open it again.
 - If you had a copy before this one: delete its folder. "Saved" in this one offers to bring your crafts back.
 - "What sells" under Market trends is empty in a copy.
-- To move or delete this folder, close the planner and wait a minute.
+- To move or delete this folder, close the planner and wait ten seconds.
 - To be rid of it: delete this folder, the icon, and the folder "PoE2 crafting planner" in %APPDATA%, which has a copy of your crafts.
 
 

@@ -9,8 +9,8 @@ import { newerPlanner } from './update.mjs';
 export const HOUR = 3_600_000;
 const LOOKS = 10 * 60_000; // ms between two looks for a newer planner. GitHub lets a copy ask 60 times an hour
 
-/** What the windows say of a newer planner. They get it by themselves when they open, once the program behind the last window has gone. */
-export const newerSaid = ({ line, held, ...rest }) => (line ? { line: `There's a newer planner. ${held ? `It can't get that by itself, because ${held}. Ask Claude to look.` : 'Close this, and open it again after a minute to get it. If this is still here then, ask Claude to look.'}` } : rest);
+/** What the windows say of a newer planner. They get it by themselves when they open. */
+export const newerSaid = ({ line, held, ...rest }) => (line ? { line: `There's a newer planner. ${held ? `It can't get that by itself, because ${held}. Ask Claude to look.` : 'Close this, and open it again to get it. If this is still here then, ask Claude to look.'}` } : rest);
 
 /**
  * Which planner is running, for the bottom of the windows, and whether GitHub has a newer one: `look` asks now and every 10 minutes from then on, because a window

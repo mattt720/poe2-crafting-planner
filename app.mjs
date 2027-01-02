@@ -5,7 +5,7 @@
 // made at the start gets nothing.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { constants, setPriority } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
@@ -15,12 +15,14 @@ import { COPY, forHim, update, versionOf } from './update.mjs';
 
 const HERE = '127.0.0.1';
 const PORT = 47_811; // the first one tried, so that Edge remembers it may read what he copied
-const EMPTY = 60_000; // ms with no window open before the program stops
+const CLOSED = 3_000; // ms the program stays once he closes its window, because a page that's loaded again says goodbye too
+const EMPTY = 60_000; // the same where the window went without a word, which can be Edge putting it to sleep
 const OPENING = 120_000; // the same while the first one is still opening
 const PING = 20_000;
 const AGES = 10 * 60_000; // how often a page that's left open hears how old its prices are
 const LONGEST = 100_000; // bytes in one request
 const SAVES_WITHIN = 5_000; // packing the plan of six affixes takes half a second
+const STOPS = CLOSED + SAVES_WITHIN + 2_000; // ms a double-click waits for the last one to be gone, so that it finds everything that one saved
 const OPENS = 45_000; // ms it gets to start. The first time on a PC its virus scanner reads every file, and here it takes about 1 second
 const STARTING = 90_000; // ms another double-click waits for the first one, which may be getting a newer planner too
 const UNREAD = "I can't read what you copied. Press Ctrl+V instead.";
@@ -56,13 +58,16 @@ async function bodyOf(request) {
 }
 
 /**
- * The server for the windows, not listening yet. `open(url)` shows a page in his own browser, and `emptied(yes)` is told when the last window goes and
- * when one comes. `did` is told what he does, `watch` what the page then gets, `report` makes a report and gives back where it is, and `copied` reads what he
+ * The server for the windows, not listening yet. `open(url)` shows a page in his own browser, and `emptied(yes, how)` is told when the last window goes and
+ * when one comes. `how` is 'closed' where he closed it. A double-click while there's none is 'again', or 'now' where he had closed the last one: that gets a
+ * new program. `did` is told what he does, `watch` what the page then gets, `report` makes a report and gives back where it is, and `copied` reads what he
  * copied. The check passes its own of them.
  */
 export function windowsOf(desk, { key = randomUUID(), open, emptied = () => {}, log = noted, did = () => {}, watch = () => {}, report, copied }) {
   const files = pages();
   const live = new Set();
+  let [last, isClosed] = [undefined, false]; // the name the newest window gave itself, and whether he closed that one
+  let isComing = false; // a double-click asked, so there's another window on its way
   const links = new Map(); // for his own browser: each works once, so the key stays in here
   const told = () => { try { const shown = desk.shown(); try { watch(shown); } catch (e) { log(e); } return `data: ${forHim(JSON.stringify(shown))}\n\n`; } catch (e) { log(e); return `event: broke\ndata: ${JSON.stringify(forHim("Something broke in the planner, so this page can't be drawn. What broke is in .cache/app.log."))}\n\n`; } }; // a page that can't be drawn mustn't stop the program
   let due = false;
@@ -70,14 +75,18 @@ export function windowsOf(desk, { key = randomUUID(), open, emptied = () => {}, 
 
   const going = (place, percent) => { for (const window of live) window.write(`event: far\ndata: ${JSON.stringify({ place, percent })}\n\n`); };
 
-  const letIn = (request, response) => {
+  const letIn = (request, response, name) => {
     response.writeHead(200, { ...SAFE, 'content-type': 'text/event-stream' });
     for (const old of live) old.write('event: elsewhere\ndata: 1\n\n'); // one window at a time
     live.add(response);
+    [last, isClosed, isComing] = [name, false, false];
     emptied(false);
     response.write(told());
-    request.on('close', () => { live.delete(response); if (!live.size) emptied(true); });
+    request.on('close', () => { live.delete(response); if (!live.size) gone(); });
   };
+  const gone = () => emptied(true, isComing ? 'again' : isClosed ? 'closed' : undefined);
+  /** A window says it's closing, before or after its line drops. One that made way for another says so too, and that's not the end. */
+  const goodbye = (name) => { if (name !== last) return; isClosed = !isComing; if (!live.size) gone(); };
   const buy = () => {
     const { view, versions, resume, market, craft } = desk.shown();
     const its = { continue: resume?.route?.buy, market: market?.chosen?.trade, craft: craft?.white?.link };
@@ -93,7 +102,8 @@ export function windowsOf(desk, { key = randomUUID(), open, emptied = () => {}, 
   };
   const act = async (request) => {
     const { what, given } = await bodyOf(request);
-    if (what === 'hello') return {}; // a second double-click asks whether this one is still running
+    if (what === 'hello') { isComing = !isClosed; if (!live.size) emptied(true, isClosed ? 'now' : 'again'); return { isClosed }; } // a second double-click asks whether this one is still running
+    if (what === 'bye') { did(what); goodbye(given?.name); return {}; }
     did(what, given);
     if (what === 'buy') { buy(); return {}; }
     if (what === 'copied') return copy();
@@ -113,7 +123,7 @@ export function windowsOf(desk, { key = randomUUID(), open, emptied = () => {}, 
     if (request.method === 'GET' && files.has(pathname)) { say(response, 200, readFileSync(files.get(pathname)), TYPES[extname(files.get(pathname))]); return; }
     if (link) { links.delete(pathname.slice('/go/'.length)); say(response, 302, '', undefined, { location: link }); return; }
     if ((searchParams.get('key') ?? request.headers['x-key']) !== key) { say(response, 403); return; }
-    if (request.method === 'GET' && pathname === '/live') { letIn(request, response); return; }
+    if (request.method === 'GET' && pathname === '/live') { letIn(request, response, searchParams.get('name') ?? undefined); return; }
     if (request.method !== 'POST' || pathname !== '/do') { say(response, 404); return; }
     say(response, 200, JSON.stringify(await act(request)), 'application/json');
   };
@@ -138,10 +148,11 @@ async function serve(isNew) {
   log.write(`Started. ${log.about()}`);
   catchUp();
   let timer;
-  const stopIn = (ms) => { clearTimeout(timer); timer = ms && setTimeout(async () => { windows.stop(); await Promise.race([desk.close(), after(SAVES_WITHIN)]); process.exit(); }, ms); };
+  const stop = async () => { windows.stop(); const isKept = await Promise.race([desk.close().then(() => true), after(SAVES_WITHIN)]).catch(noted); log.write(isKept ? 'Stopped.' : 'Stopped, and not everything was done yet.'); if (lastOne().program === process.pid) rmSync(RUNNING, { force: true }); process.exit(); };
+  const stopIn = (ms) => { clearTimeout(timer); timer = ms && setTimeout(stop, ms); };
   const planner = watchPlanner({ isNew, version, log: noted, changed: () => windows.changed() });
   const desk = new Desk({ time: 'quicker', log: noted, planner: planner.shown, changed: () => windows.changed(), going: (...far) => windows.going(...far) });
-  const windows = windowsOf(desk, { open: (path) => inBrowser(`http://${HERE}:${port}${path}`), emptied: (yes) => stopIn(yes ? EMPTY : 0), did: (...what) => log.write(log.didLine(...what)), watch: log.watcher(), report: () => report(), copied: () => copied() });
+  const windows = windowsOf(desk, { open: (path) => inBrowser(`http://${HERE}:${port}${path}`), emptied: (yes, how) => stopIn(yes ? { closed: CLOSED, now: 1, again: OPENING }[how] ?? EMPTY : 0), did: (...what) => log.write(log.didLine(...what)), watch: log.watcher(), report: () => report(), copied: () => copied() });
   const port = await listen(windows.server);
   mkdirSync(cached('.'), { recursive: true });
   writeFileSync(RUNNING, JSON.stringify({ port, key: windows.key, program: process.pid }));
@@ -155,12 +166,14 @@ async function serve(isNew) {
 const away = (program, args) => spawn(program, args, { detached: true, stdio: 'ignore' }).on('error', noted).unref();
 const inBrowser = (url) => (process.env.POE2_CRAFTER_NET ? noted(`Not opened, because this is a try: ${url}`) : away('rundll32', ['url.dll,FileProtocolHandler', url]));
 
-/** The one that's running, if it answers. */
+/** What the last one wrote down of itself. */
+const lastOne = () => { try { return JSON.parse(readFileSync(RUNNING, 'utf8')); } catch { return {}; } };
+/** The one that's running, if it answers and he hasn't just closed it. */
 async function running() {
   try {
-    const { port, key } = JSON.parse(readFileSync(RUNNING, 'utf8'));
+    const { port, key } = lastOne();
     const answer = await fetch(`http://${HERE}:${port}/do?key=${key}`, { method: 'POST', body: '{"what":"hello"}', signal: AbortSignal.timeout(2_000) });
-    return answer.status === 200 ? { port, key } : undefined;
+    return answer.status === 200 && !(await answer.json()).isClosed ? { port, key } : undefined;
   } catch { return undefined; }
 }
 
@@ -173,18 +186,13 @@ function show({ port, key }) {
   away(edge, [`--app=${url}`, `--user-data-dir=${cached('window')}`, '--window-size=1220,800', '--no-first-run', '--no-default-browser-check', '--disable-sync', '--disable-background-mode']);
 }
 
+const isThere = (pid) => { try { return Boolean(pid) && process.kill(pid, 0); } catch { return false; } }; // asks Windows, and leaves it alone
 /** Whether a double-click before this one is still starting it. One that was cut off isn't there any more. */
-function isStarting() {
-  try {
-    const { starting, pid } = JSON.parse(readFileSync(RUNNING, 'utf8'));
-    process.kill(pid, 0); // asks whether it's there, and leaves it alone
-    return Math.abs(Date.now() - starting) < STARTING;
-  } catch { return false; }
-}
+function isStarting() { const { starting, pid } = lastOne(); return isThere(pid) && Math.abs(Date.now() - starting) < STARTING; }
 /** `how` is what start.mjs says of a copy: that it's `--new`, or the one `--before` because the new one didn't start. Either way it has just looked for a newer one. */
 async function start(how) {
   let one = await running();
-  while (!one && isStarting()) { await after(100); one = await running(); }
+  for (const late = Date.now() + STOPS; !one && (isStarting() || (isThere(lastOne().program) && Date.now() < late));) { await after(100); one = await running(); }
   if (!one) {
     mkdirSync(cached('.'), { recursive: true });
     writeFileSync(RUNNING, JSON.stringify({ starting: Date.now(), pid: process.pid }));

@@ -2,8 +2,9 @@
  "note": "Official patch posts already worked in, with a fingerprint of each line, and the game data and POE2HTC modifiers last looked at. Written by \"node patch.mjs --done\" and nothing else.",
  "gameData": {
   "version": "1.0.1.2.3",
-  "commit": "c87affe0e459618827baac2edf92d53514923351",
-  "compared": "2027-01-01"
+  "commit": "b8b897d8ec79b2a53ba95b995ae28841c6d99ac4",
+  "waitingFor": "1.0.1 Hotfix 10",
+  "compared": "2027-01-02"
  },
  "poe2htc": {
   "patch": "1.0.0",
@@ -220,6 +221,13 @@
    "createTime": "2026-12-31T03:29:10+00:00",
    "workedIn": "2026-12-31",
    "lines": "af8ccc2a af8ccc2a 5a5a2210 f094823d 09c02a3e 8c8bfbdf"
+  },
+  {
+   "id": 39171,
+   "title": "1.0.1 Hotfix 10",
+   "createTime": "2027-01-02T03:49:31+00:00",
+   "workedIn": "2027-01-02",
+   "lines": "46a25089 46a25089 c6ebca2c"
   }
  ]
 }
