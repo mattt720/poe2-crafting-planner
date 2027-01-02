@@ -79,9 +79,12 @@ export async function packSolved({ job, facts, walk, by = stamp() }, league) {
   const about = squeeze({ job, facts: plainFacts(facts) });
   return serialize({ stamp: by, league, about, plan: await plan });
 }
+/** Facts by the names they go by now. What had no price was called after the Fluxes before Astrid's Creativity could be one of them. */
+const asNow = ({ fluxesLeftOut, ...facts }) => ({ ...(fluxesLeftOut && { unpricedToo: fluxesLeftOut }), ...facts });
 /** What that was, with its `plan` still packed, and which planner it's `by`. Nothing if it's for another `league`. */
 export function unpackSolved(buffer, league) {
   const kept = deserialize(buffer);
   if (league && kept.league !== league) return undefined;
-  return { ...unsqueeze(Buffer.from(kept.about)), by: kept.stamp, plan: kept.plan && Buffer.from(kept.plan) };
+  const { facts, ...about } = unsqueeze(Buffer.from(kept.about));
+  return { ...about, facts: facts && asNow(facts), by: kept.stamp, plan: kept.plan && Buffer.from(kept.plan) };
 }

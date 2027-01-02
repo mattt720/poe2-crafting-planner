@@ -1,5 +1,5 @@
 diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
-index 3a4ecee9..3face812 100644
+index 3a4ecee..3face81 100644
 --- a/packages/optimizer/src/cost.ts
 +++ b/packages/optimizer/src/cost.ts
 @@ -56,6 +56,8 @@ export const RULES = {
@@ -12,7 +12,7 @@ index 3a4ecee9..3face812 100644
    noFracturedJunk: false,
    /** With a Necromancy omen, a bone takes a modifier off that side when it's full, and lands there. Off: such a bone isn't used on a full side. */
 diff --git a/src/lib/engine.ts b/src/lib/engine.ts
-index a60dd730..49f7362a 100644
+index a60dd73..49f7362 100644
 --- a/src/lib/engine.ts
 +++ b/src/lib/engine.ts
 @@ -24,7 +24,7 @@ import {

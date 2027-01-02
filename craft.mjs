@@ -15,7 +15,7 @@ import { fetchPosts, patchCheck } from './patch.mjs';
 import { leagueNews, lookBack, pastCosts } from './firstdays.mjs';
 import { fluxesFor } from './fluxes.mjs';
 import { essencesFor, loadPrices, mergePrices, nameListings, priceAt, sheetMoved, toEx, withMyPrices } from './prices.mjs';
-import { contemptListing, craftFromItem, eachChoice, heldItem, isCorrupted, jewelListings, readBack, readCraft, readItem, readTarget, runesMissing } from './read.mjs';
+import { ASTRIDS, contemptListing, craftFromItem, eachChoice, heldItem, isCorrupted, jewelListings, readBack, readCraft, readItem, readTarget, runesMissing } from './read.mjs';
 import { gapsFor, isOff, isUnsure, readMechanics, readRules, rulesFor } from './rules.mjs';
 import { NOT_WORTH_IT, cheaperOf, choiceOf, fluxesOf, gameData, isJewel, modLabel, placesOf, sameKind, solveApart, unmeasured, wantsBreach, wantsChill } from './solve.mjs';
 import { CHEAPEST, perHourOf, weightOf, withTime } from './pace.mjs';
@@ -187,7 +187,7 @@ function worthAlone(craft, data, fluxes, held = []) {
 /** The choices a plan goes for by itself, where the craft would take any of several. */
 const onlyFor = (planned, craft) => (planned?.targets.some((t) => t.either) ? [] : craft.ends.filter((t) => t.either && planned?.targets.some((x) => x.modId === t.modId)));
 
-/** What a base costs to start on, in exalts: the white base and a rune for each socket the craft needs. The engine leaves the rune out. */
+/** What a base costs to start on, in exalts: the white base and each rune it needs before anything else can land. The engine leaves those out, and counts the one it sockets on the way itself. */
 export const startCostOf = (base, runes, sheet) => runes.reduce((sum, r) => sum + priceAt(sheet, `rune:${r}`), toEx(base, sheet));
 
 /**
@@ -221,7 +221,8 @@ export async function factsFor({ given, prices, base: said, pasted, roomPasted, 
   const only = [...craft.targets.map((t) => essencesFor(data.mods.get(t.modId), t.tierDisplay)), ...(craft.contempt?.needed ? [[contemptListing(craft)]] : [])].find((any) => any.length && !any.some(priced))?.[0]; // nothing else lands that modifier, or makes that room
   const bone = E.listingOf('desecrate', baseItem.category);
   const needsBone = craft.targets.some((t) => data.mods.get(t.modId).source === 'desecrated') && names.has(bone) && !priced(bone);
-  const unpriced = craft.last && !priced(craft.last.listing) ? craft.last.name : craft.vials.length && !vials.length ? names.get(craft.vials[0]) : names.get(only) ?? (needsBone ? names.get(bone) : undefined);
+  const noAstrids = craft.astrids && !priced(`rune:${E.ASTRIDS}`);
+  const unpriced = craft.last && !priced(craft.last.listing) ? craft.last.name : noAstrids && craft.astrids.needed ? ASTRIDS : craft.vials.length && !vials.length ? names.get(craft.vials[0]) : names.get(only) ?? (needsBone ? names.get(bone) : undefined);
   if (unpriced) throw Object.assign(new Error(`What does ${unpriced} cost? ${craft.targets.some((t) => t.either) ? 'This craft, or one of the choices in it,' : 'This craft'} needs it, and neither price source has a price for it right now. Put it in the craft file's "myPrices", like "${unpriced}": "20c".`), { needs: unpriced });
   const alone = worthAlone(craft, data, fluxesOf({ craft, sheet }), item?.rows) ? eachChoice(given).map(reading) : [];
   const about = { category: baseItem.category, level: craft.level, wanted: craft.targets.map((t) => t.modId), three: craft.contempt?.needed, levels: craft.targets.some((t) => /\bto Level of\b/.test(data.mods.get(t.modId).text)) };
@@ -239,8 +240,8 @@ export async function factsFor({ given, prices, base: said, pasted, roomPasted, 
     trade: await tradeLinks(craft, data, { league: market.league, ...(jewel && { baseName: baseItem.name }) }, fluxesOf({ craft, sheet })), version: engineFile('version.json'), doubt: doubtOf(baseItem), guessed: unmeasured(baseItem), pasted, roomPasted: jewel ? roomPasted : undefined, corrupted, jewel: jewel && { noPrice: jewelListings(craft, data).filter((l) => !priced(l)).map((l) => names.get(l)) }, seconds: (Date.now() - began) / 1000, now,
     vials: vials.map((l) => ({ name: names.get(l), brings: baseItem.pools.bloodforged[l.slice(10)].length })), noPrice: craft.vials.filter((l) => !priced(l)).map((l) => names.get(l)),
     wants: placesOf(craft.ends).map((t) => choiceOf((t.either ? craft.ends.filter((x) => x.slot === t.slot) : [t]).map(label))), read: item && readBack(item), locked, crafted: item?.rows.some((r) => r.crafted),
-    fluxesLeftOut: fluxesFor(craft).map((f) => f.listing).filter((l) => !priced(l) && !craft.excluded.includes(l)).map((l) => names.get(l)),
-    noRune: item ? runesMissing(item, craft) : [], unpublished: craft.targets.some((t) => data.mods.get(t.modId).source === 'desecrated'),
+    unpricedToo: [...fluxesFor(craft).map((f) => f.listing).filter((l) => !priced(l) && !craft.excluded.includes(l)).map((l) => names.get(l)), ...(noAstrids ? [ASTRIDS] : [])],
+    bothCrafted: craft.astrids?.both?.map(label), noRune: item ? runesMissing(item, craft) : [], unpublished: craft.targets.some((t) => data.mods.get(t.modId).source === 'desecrated'),
     costsBefore: back?.hours && ((uses, bases) => pastCosts(back, { // for facts.mjs, once it knows what the plan uses
       prices, names, currency, mine, fixed: (then) => bases * toEx(base, then),
       uses: [...uses, ...[...craft.runes.map((r) => [`rune:${r}`, bases]), ...(craft.last ? [[craft.last.listing, 1]] : [])].map(([listing, count]) => ({ listing, count, price: priceAt(sheet, listing) }))],

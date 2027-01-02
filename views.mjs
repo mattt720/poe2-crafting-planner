@@ -1,11 +1,12 @@
 // What each window shows, as data: facts.mjs and moves.mjs put in the few words the approved screens have. The pages in web/ only draw it.
 // Nothing is worked out here but what's written on the item, and no odds.
+import { heldTierOf } from './engine/engine.mjs';
 import { digits, howLong, percent, TIME_NAMES, TIMED, unprovenLine, UNTIMED, warned } from './answer.mjs';
 import { short } from './facts.mjs';
 import { CHEAPEST, nextTo, TIMES } from './pace.mjs';
 import { namedIn } from './plays.mjs';
 import { priceAt } from './prices.mjs';
-import { wantedIn } from './read.mjs';
+import { ASTRIDS, wantedIn } from './read.mjs';
 import { choiceOf, isJewel, isLordsMark, modLabel, roomsOf } from './solve.mjs';
 import { landsAs, leastOf, sliderOf } from './tiers.mjs';
 import { amountOf, COUNTED, lastSale, saleShown } from './typed.mjs';
@@ -15,6 +16,7 @@ const SMALL = 0.02; // of the materials: what costs less than this goes under "S
 const MOST = 8; // of them by name
 const SEEN = 0.005; // of all crafts: what fewer than this need isn't mentioned
 const HALF = 0.5; // of all crafts: what fewer than this need is a maybe
+const SURE = 0.995; // of them: what takes a rune socket is a maybe unless this many do
 const SELDOM = 0.05; // and what fewer than this need is only on hover, like what costs a craft that needs it less than PETTY of the total. Not what's dear enough to be named anyway
 const PETTY = 0.005;
 export const SHOWS = 0.05; // of a div: a smaller change in what's to go isn't shown
@@ -49,12 +51,14 @@ export const outlineOf = (baseId) => (OUTLINES.find(([p]) => p.test(baseId)) ?? 
 /** A move's name and what goes with it: "Chaos Orb with Omen of Whittling · replaces a mod" as "Chaos Orb", "Omen of Whittling" and "Replaces a mod". `icons` are its pictures. */
 export function moveNamed(action, names) {
   if (/^Start over/.test(action)) return { ...NEW_BASE, plus: '', note: '' };
+  if (SOCKETS.test(action)) return { name: action.replace(SOCKETS, ''), plus: '', note: 'Socket it now', icons: namedIn(action, names).map(iconOf) };
   const [what, note = ''] = action.split(' · ');
   const [first, then] = what.split(', then a ');
   const [name, ...rest] = first.split(' with ');
   const plus = [rest.join(' with '), then].filter(Boolean).map((part) => `+ ${part}`).join(' ');
   return { name, plus, note: note && title(note.replace(/\ba mod\b/g, 'an affix').replace(/\bmods\b/g, 'affixes').replace(/\bmod\b/g, 'affix')), icons: namedIn(action, names).sort((a, b) => action.indexOf(a) - action.indexOf(b)).map(iconOf) };
 }
+const SOCKETS = /^Socket /; // the move that puts Astrid's Creativity in
 const nextOf = (action, names) => { const { name, plus, icons } = moveNamed(action, names); return { name: [name, plus].filter(Boolean).join(' '), ...(plus && { short: name }), icons }; };
 
 // ---- The item
@@ -169,13 +173,16 @@ function restOf(whole, final) {
   return final ? { text: 'All you asked for: dearer still', tip: 'It costs more than any of these, so it was left at that.\n1:1 on Craft prices it.' } : { text: 'All you asked for: not priced', tip: 'You stopped it before that one was done.' };
 }
 
+/** The rune in the socket of an item he has, for a place of its own under the affixes. */
+export const socketRow = () => row('got', ASTRIDS, "In the rune socket for good.\nWith it the item can hold two crafted affixes.");
+
 /** That item once he has it. */
 export const finishedRows = (craft, data) => targetRows(craft, data).map((side) => side.map((r) => (r.kind === 'wanted' ? { ...r, kind: 'got', tip: `Got it. ${r.tip}` } : r)));
 
-/** Whether that line of an item is this modifier. What an emotion put on a jewel is as good as the same one rolled. */
-const isMod = (r, modId) => r.modId === modId || r.modId.replace('/Emotion_', '/') === modId;
+/** Whether that line of an item is this modifier, at that tier or better. What an emotion put on a jewel is as good as the same one rolled, and so is what an Essence or an Alloy did where it rolls as high. */
+const isMod = (r, modId, tier, data) => (r.modId.replace('/Emotion_', '/') === modId ? r.tierDisplay : heldTierOf(data, [r], modId)) <= tier;
 /** Whether it's one the craft wants, at that tier or better. */
-export const isWanted = (r, craft) => craft.targets.some((t) => isMod(r, t.modId) && r.tierDisplay <= t.tierDisplay);
+export const isWanted = (r, craft, data) => craft.targets.some((t) => isMod(r, t.modId, t.tierDisplay, data));
 /**
  * What he pasted, line by line: what's on the target and what isn't. Without a `craft`, all of it is what he wants, and any other place is left to chance. `asked` is
  * which `tiers` of each he'll take on a base of that item `level`, and whether that's a range (tiersOf).
@@ -186,7 +193,7 @@ export function pastedRows(item, data, craft, locks, any = [], asked = undefined
   const his = (r) => locks && r.want && !r.room;
   const isLast = new Set(item.rows.filter((r) => his(r) && !any.includes(r.want)).map((r) => r.want)).size < 2; // one has to stay
   const change = (r, side, slide) => ({ slide, ...lockOn(r.want, locks, !slide && data.mods.get(r.modId).tiers.length > r.tierDisplay ? 'drop a tier or go' : 'go'), ...(!isLast && { drop: { name: r.want, tip: `Don't need this one? Then any ${side} will do.` } }) });
-  const counts = (r) => !craft || isWanted(r, craft);
+  const counts = (r) => !craft || isWanted(r, craft, data);
   const topOf = ({ at, most = at }) => Math.max(at, most);
   const lowered = (r, slide) => (!slide && asked?.tiers[r.want] ? landsAs(data.mods.get(r.modId), r.tierDisplay, asked.level) : undefined); // one without a slider says what's asked of it on that base too
   const tiersFor = (r, slide) => { const only = lowered(r, slide)?.tier ?? r.tierDisplay; const [low, top] = slide ? [slide.at, topOf(slide)].map((at) => slide.tiers[at].tier) : [only, only]; return low > top ? `Tier ${top} to ${low} will do.` : `Tier ${low}${craft || low === 1 ? '' : ' or better will do'}.`; };
@@ -204,10 +211,10 @@ function lockOn(name, locks, may) {
   return locks.includes(name) ? { lock: 'shut', name, about: `Must have. Click to let it ${may}.` } : { lock: 'open', name, about: `Can ${may}. Click to lock it.` };
 }
 /** The lines on that item that count, by their modifier: what he rolled, to go on showing for as long as they're there. */
-export const rolledOn = (item, craft, data) => Object.fromEntries(item.rows.filter((r) => isWanted(r, craft)).map((r) => [data.mods.get(r.modId).text, r.lines.join(' / ')]));
+export const rolledOn = (item, craft, data) => Object.fromEntries(item.rows.filter((r) => isWanted(r, craft, data)).map((r) => [data.mods.get(r.modId).text, r.lines.join(' / ')]));
 const anyRow = (side) => row('any', `Any ${side}`, `You didn't ask for this ${side}. Whatever lands is fine.`);
 /** What's on the target and not on that item. */
-export const missingFrom = (item, craft, data) => ['prefix', 'suffix'].flatMap((side) => wantedOn(side, craft.targets, data)).filter((w) => item.rows.filter((r) => w.any.some((t) => isMod(r, t.modId) && r.tierDisplay <= t.tier)).length <= w.nth).map((w) => w.says);
+export const missingFrom = (item, craft, data) => ['prefix', 'suffix'].flatMap((side) => wantedOn(side, craft.targets, data)).filter((w) => item.rows.filter((r) => w.any.some((t) => isMod(r, t.modId, t.tier, data))).length <= w.nth).map((w) => w.says);
 
 const FOR_FLUX = 'A Flux turns this into one you want.';
 /** Whether a line he pasted is this resistance, or one of these. */
@@ -345,7 +352,7 @@ function materialsOf(facts, base) {
   const { words: each } = moneyIn(facts);
   const runes = craft.runes.map((r) => names.get(`rune:${r}`));
   const all = materials.filter((m) => m.count > 0).map((m) => ({ often: m.count, ...m })).map((m) => ({
-    isBase: m.base, name: m.base ? base : m.name, icon: m.base ? 'base' : iconOf(m.name), count: m.count, often: m.often, isSure: m.often >= HALF, sum: m.count * m.price,
+    isBase: m.base, name: m.base ? base : m.name, icon: m.base ? 'base' : iconOf(m.name), count: m.count, often: m.often, isSure: m.often >= (m.name === ASTRIDS ? SURE : HALF), sum: m.count * m.price,
     tip: `${m.base ? `White, item level ${craft.level}.\n` : ''}${each(m.price)} each${m.base && runes.length ? `, with ${runes.join(' and ')}` : ''}, ${digits(m.count)} on average.${enoughOf(m)}${m.name in facts.mine ? '\nYour own price.' : m.thin ? '\nHardly traded, so its price may be off.' : ''}`,
     cost: digits(m.price / chaos), each: m.base || COUNTED.includes(m.name) ? undefined : digits(m.price / chaos),
   })).sort((a, b) => b.sum - a.sum);
@@ -358,13 +365,13 @@ function materialsOf(facts, base) {
   const lines = (ms) => ms.map((m) => ({ ...line(m), count: wholeOf(m.count) }));
   const rest = small.length > 1 ? [{ name: 'Small stuff', count: '', tip: list([`${each(small.reduce((sum, m) => sum + m.sum, 0))} in all, on average.`, ...small.map((m) => `${wholeOf(m.count)} ${m.name}`)]) }] : lines(small);
   return {
-    rows: [...lines(named), ...rest, ...worth.map((m) => ({ ...line(m), maybe: true, count: `1 in ${Math.max(2, Math.round(1 / m.often))}` }))],
+    rows: [...lines(named), ...rest, ...worth.map((m) => ({ ...line(m), maybe: true, count: m.often >= HALF ? chanceOf(m.often) : `1 in ${Math.max(2, Math.round(1 / m.often))}` }))],
     seldom: maybe.filter((m) => !worth.includes(m) && m.often >= SEEN).map((m) => m.name), total: digits(all.reduce((sum, m) => sum + m.sum, 0) / chaos),
   };
 }
 
 /** What could have been used and has no price: the plan leaves it out until he gives one. */
-export const unpricedIn = ({ noPrice, fluxesLeftOut, jewel }) => [...new Set([...noPrice, ...fluxesLeftOut, ...(jewel?.noPrice ?? [])])];
+export const unpricedIn = ({ noPrice, unpricedToo, jewel }) => [...new Set([...noPrice, ...unpricedToo, ...(jewel?.noPrice ?? [])])];
 
 /** The costs of a solved craft: `avg` and `most`, whether it's `atMost`, what's on hover and what's amber beside it. */
 export function costsOf(facts) {
@@ -379,6 +386,14 @@ export function costsOf(facts) {
     avg: inDiv(played?.cost ?? total), most: inDiv(played?.eighty ?? eighty), bound: { exact: '', upper: 'At most', lower: 'At least' }[bound], tip: list(tip),
     marks: [...(plan.ranOut ? ['The engine stopped before it was sure, so there may be a cheaper way.'] : []), ...warned(facts).filter((l) => !l.startsWith('The engine stopped before'))],
   };
+}
+
+/** What a plan that sockets Astrid's Creativity says of that: on how many finished items, if not on all, and how much more it costs with the socket kept `free`, if it can be made that way. */
+function socketOf({ socket, total, div, chaos }) {
+  if (!socket) return undefined;
+  const { share, free, rough, both, anyway } = socket;
+  const why = both ? `${both.map(plain).join(' and ')} are both crafted, and only this makes room for two.` : 'It makes room for a second crafted affix.';
+  return { often: share < SURE ? chanceOf(share) : undefined, tip: list([`${ASTRIDS} goes in when a step says so.`, why, "It stays in, so that socket is gone.", ...(anyway ? ['You asked for the socket to stay free. Cross one of those two off for that.'] : [])]), free: free > total ? { ...moneyIn({ div, chaos }).inDiv(free - total), sign: '+', rough } : undefined };
 }
 
 /** How many bases one takes and how long that is, on average. Nothing for a plan from before that was counted. */
@@ -416,7 +431,7 @@ export function timesView(times, { on, timing, dear = () => undefined }) {
 /** The Versions window for a solved craft. `name` is what the item's base is called, and `lesser` which version of the item it is, if it's one of several. */
 export function versionView(facts, data, name, lesser) {
   const { locked } = facts.solved.plan;
-  return { name, about: `Item level ${facts.craft.level}`, rows: targetRows(facts.craft, data, lesser), ...costsOf(facts), ...paceOf(facts), dead: locked >= RARE ? chanceOf(locked) : undefined, materials: materialsOf(facts, name), unpriced: unpricedIn(facts), buy: facts.trade.link };
+  return { name, about: `Item level ${facts.craft.level}`, rows: targetRows(facts.craft, data, lesser), ...costsOf(facts), ...paceOf(facts), dead: locked >= RARE ? chanceOf(locked) : undefined, socket: socketOf(facts), materials: materialsOf(facts, name), unpriced: unpricedIn(facts), buy: facts.trade.link };
 }
 
 /** The ways on from a pasted item, and which one is `open`: the plan's own first, then others with how much `more` each costs, and a new base last. Where his time counts the plan's own is the best for both, so another can cost less and take longer. `cards` are their first moves, `card` is the cheapest's, and `known` are the lines he pasted. `apart` is why a new base isn't for the craft he saved, if it isn't: the plan is made for what he holds. */
@@ -460,7 +475,7 @@ export function bringsOf(r, card, known) {
   const bad = [...(r.dead ? [{ text: 'Dead fracture', word: 'Dead fracture', good: false, tip: 'A fractured affix keeps one you want off for good.' }] : []), ...r.loses.map((l) => took(l)), ...r.farther.map((l) => took(l, 'Not one you asked for. A Flux would have turned it into one you want.'))];
   if (good.length + bad.length) return [...good, ...bad];
   if (r.finished) return [{ text: 'Finished', word: 'Finished', good: true }];
-  if (card.first) return [{ text: "It's in the socket", word: 'Socketed', good: true }];
+  if (card.first || r.socketed) return [{ text: "It's in the socket", word: 'Socketed', good: true }];
   if (card.over) return [{ text: 'Got one', word: 'New base', good: true }];
   const neither = (text, tip = further, word = 'cleared') => [{ text, word, good: better || undefined, tip }];
   if (r.marks > 0) return neither(closesOver(card, known), "It keeps its slot until you reforge. Then it's a new affix, and fractured.", 'marked');
@@ -487,6 +502,7 @@ function resultView(r, card, { money: { words }, names, div, known }) {
 export function countsOn(card, { plan, money }) {
   const lines = [];
   const say = (text, tip) => lines.push({ text, tip });
+  if (SOCKETS.test(card.move)) say('Lets it hold two crafted affixes', "No socket yet? An Artificer's Orb first.");
   if (card.keepsOne) say('Keep whichever is best below', "A bone offers three. The odds count on you keeping the one that's cheapest to finish from: one you want if it's there, or else the easiest to get rid of.");
   if (card.reroll !== undefined) say(card.reroll === Infinity ? 'Reroll unless one is wanted' : `Reroll if the best has over ${money.words(card.reroll)} to go`, 'Omen of Abyssal Echoes lets you reroll the three once.');
   if (/Omen of Whittling/.test(card.move)) say('Takes the lowest-level affix', "Even if it's one you want. The plan knows every level. If you're not sure which goes, paste the item.");
@@ -503,8 +519,8 @@ function instead(card, { by, use, clears, fractured }) {
   return { ...card, move: use ?? 'Start over', results: [], rest: 1, why: { ...why, tip: `${why.tip}${use ? ' Take something off first, then paste it again.' : fractured ? ' It\'s fractured, so start on a new base.' : ' Nothing here takes it off, so start on a new base.'}` } };
 }
 
-/** What each thing a move uses costs. */
-function pricesOf(move, { names, materials, craft, sheet }, { words }) {
+/** What each thing a move uses costs. A plan for an item that turned out finished has no `materials`, and the last card is still there for a moment. */
+function pricesOf(move, { names, materials = [], craft, sheet }, { words }) {
   const price = new Map([...materials.map((m) => [m.name, m.price]), ...craft.runes.map((r) => [names.get(`rune:${r}`), priceAt(sheet, `rune:${r}`)])]);
   return list(namedIn(move, names).map((name) => (price.get(name) > 0 ? `${name}: ${words(price.get(name))}` : name))) || undefined;
 }
@@ -516,7 +532,7 @@ export function cardView(card, facts, swap, known) {
   const money = moneyIn({ div, chaos });
   if (card.finished) return { finished: true };
   const mine = swap ? instead(card, swap) : card;
-  const isOrb = !card.first && !card.over && !REFORGE.test(mine.move);
+  const isOrb = !card.first && !card.over && !REFORGE.test(mine.move) && !SOCKETS.test(mine.move);
   return {
     lead: isOrb ? (card.repeats ? 'Keep using' : 'Use one') : undefined, asks: card.repeats ? 'Stop when you get' : isOrb ? 'What did you get?' : undefined,
     ...moveNamed(mine.move, names), ...(card.first && { note: 'Socket it in the base first' }), cost: card.first ? undefined : money.inChaos(card.cost), about: pricesOf(mine.move, facts, money) ?? (card.over ? 'Start again on a clean white one.' : REFORGE.test(mine.move) ? 'One reforge opens every closed mark.\nEach becomes a new affix, fractured. After it no Hide or Fracturing Orb works.' : undefined), repeats: card.repeats ? digits(card.uses) : undefined, lines: [...(mine.why ? [mine.why] : []), ...(card.over && plan.drop ? [{ text: 'Not worth saving', tip: plan.drop }] : []), ...countsOn(mine, { plan, money })],

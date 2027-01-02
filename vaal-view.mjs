@@ -43,7 +43,7 @@ export class VaalPage {
     if (!item) { this.#on = { ...now, asks, error }; this.changed(); return; }
     const isHis = craft && item.baseId === craft.baseId && !missingFrom(item, craft, this.data).length;
     this.#on = now;
-    this.#count(item, item.rows.map((r) => !isHis || isWanted(r, craft)));
+    this.#count(item, item.rows.map((r) => !isHis || isWanted(r, craft, this.data)));
   }
   /** What he said a line is, or its level, and the reading again with that. */
   choose(said) {

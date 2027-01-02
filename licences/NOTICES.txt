@@ -9,7 +9,7 @@ build it again.
 
 POE2HTC, the engine and its game data
   https://github.com/Dboire9/POE2_HTC, version bd38a6ec0b0602672d2edb80e36d5dc6b7f13bc6, AGPL-3.0.
-  Changed for this planner between 28 December 2026 and 31 December 2026, by the patches in build/.
+  Changed for this planner between 28 December 2026 and 1 January 2027, by the patches in build/.
 
 Node.js, planner\node.exe in the zip
   https://nodejs.org. Its licence, and those of what it's made with, are in Node.txt in the zip's licences folder. It's as its makers signed it.

@@ -205,7 +205,7 @@ status: core
 items: Serle's Triumph, Astrid's Creativity, Uhtred's Sidereus, Kolr's Hunt, Vorana's Carnage, Thrud's Might, Medved's Tending, Katla's Gloom
 covered: yes
 gaps: none
-source: in-game rune text (confirmed); the modifiers' weights are one spreadsheet from before 1.0.0, whose header credits Krakenbul and about 110,000 Chaos Orbs across every base (single-source). Only used when the craft's file asks for one
+source: in-game rune text (confirmed); the modifiers' weights are one spreadsheet from before 1.0.0, whose header credits Krakenbul and about 110,000 Chaos Orbs across every base (single-source). The plan uses Astrid's Creativity by itself where it pays, unless the craft's file says "astrid": "no". The others only when the file asks for one
 last_checked: 1.0.1
 
 id: aldur-runes

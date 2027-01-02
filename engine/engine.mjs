@@ -630,8 +630,9 @@ var WEAPONS = [
   "Daggers",
   "Talismans"
 ];
+var ASTRIDS = "astrids-creativity";
 var RUNES = [
-  { id: "astrids-creativity", name: "Astrid\u2019s Creativity", categories: [], effect: { kind: "crafted", plus: 1 } },
+  { id: ASTRIDS, name: "Astrid\u2019s Creativity", categories: [], effect: { kind: "crafted", plus: 1 } },
   { id: "serles-triumph", name: "Serle\u2019s Triumph", categories: [], effect: { kind: "suffix", plus: 1 } },
   { id: "thruds-might", name: "Thrud\u2019s Might", categories: WEAPONS, effect: { kind: "pool", tag: "destruction" } },
   { id: "uhtreds-sidereus", name: "Uhtred\u2019s Sidereus", categories: ["Boots"], effect: { kind: "pool", tag: "chronomancy" } },
@@ -1386,6 +1387,9 @@ var tagOf = (tag) => `${tag.fp}.${tag.fjp}.${tag.fjs}${closedOn(tag) > 0 ? `.0.$
 var forgedKey = (base, tag) => `${base}:f${tagOf(tag)}`;
 var BRICK_TAG = { fp: -1, fjp: 0, fjs: 0 };
 var isBrick = (s) => s.forge !== void 0 && s.forge.fp < 0;
+var RUNE_IN = "+";
+var withRuneKey = (k) => `${k}${RUNE_IN}`;
+var hasRuneIn = (k) => k.endsWith(RUNE_IN);
 var forgeSuffixOf = (k) => {
   const i = k.indexOf(":f");
   return i < 0 ? "" : k.slice(i + 1);
@@ -2507,6 +2511,8 @@ function solveChain(chain, c, q, limits) {
   const at = new Int32Array(n).fill(-1);
   const stack = [];
   const path = [];
+  const other = chain.changed && Uint8Array.from(chain.changed);
+  const holds2 = (loop) => other !== void 0 && loop.every((i) => other[i] === 0 && to[i].every((w, j) => other[w] === 0 || prob[i][j] <= 0));
   let met = 0;
   const meet = (i) => {
     seen[i] = low[i] = met++;
@@ -2534,9 +2540,14 @@ function solveChain(chain, c, q, limits) {
       if (low[v] !== seen[v]) continue;
       const loop = stack.splice(stack.lastIndexOf(v));
       for (const i of loop) open[i] = 0;
+      if (holds2(loop)) continue;
       if (loop.length > 32 && limits.late()) return false;
+      const had = other && loop.map((i) => [c[i], q[i]]);
       const ok = solveLoop(chain, loop, at, c, q, limits);
       if (!ok) return false;
+      if (other) loop.forEach((i, k) => {
+        other[i] = c[i] === had[k][0] && q[i] === had[k][1] ? 0 : 1;
+      });
     }
   }
   return true;
@@ -2693,17 +2704,18 @@ function pricedStepOf(action) {
 var forgemarkCount = (a) => a.markJp + a.markJs + popcount(a.markBlocked);
 var CLOSED_MARK = 1.0001;
 function actionCostOf(prices, action) {
-  if (action.currency === "restart") return action.cost;
+  if (action.currency === "restart" || action.currency === "socket") return action.cost;
   if (action.currency === "reforge" && !action.orb) return 0;
   const cost = stepCost(prices, pricedStepOf(action));
   return action.currency === "mark" ? cost * CLOSED_MARK : cost;
 }
 function actionPriceParts(prices, action) {
   if (action.currency === "restart" || action.currency === "reforge" && !action.orb) return [];
+  if (action.currency === "socket") return [{ key: `rune:${action.rune}`, kind: "orb", price: action.cost }];
   return stepPriceParts(prices, pricedStepOf(action));
 }
 function allowsAction(policy, action) {
-  if (action.currency === "restart" || action.currency === "reforge" && !action.orb) return true;
+  if (action.currency === "restart" || action.currency === "socket" || action.currency === "reforge" && !action.orb) return true;
   return allowsStep(policy, pricedStepOf(action));
 }
 var REACHABLE_FLOORS = [.../* @__PURE__ */ new Set([
@@ -3155,12 +3167,13 @@ function tableReader(t, endsAtRestart) {
       ...levelsAt(st),
       ...closedOn(st.forge) > 0 ? { closed: { prefixes: st.forge.wp ?? 0, suffixes: st.forge.ws ?? 0 } } : st.forge ? { fractured: st.forge.fp < 0 ? { mods: [], junkPrefixes: 0, junkSuffixes: 0, brick: true } : { mods: named(st.forge.fp), junkPrefixes: st.forge.fjp, junkSuffixes: st.forge.fjs, ...st.forge.room ? { room: st.forge.room } : {}, ...clearing(st.forge.past) } } : {},
       ...flagFieldsOf(st, t.positions, t.obstacles),
+      ...t.locate.lateRune && hasRuneIn(key2) ? { runeIn: true } : {},
       isStart,
       isGoal,
       ...isRestart ? { isRestart: true } : {},
       depth: depthOf(i),
       expectedCost: (t.value[i] ?? Infinity) + (swapped?.more ?? 0),
-      ...action ? { action, actionCost: swapped?.cost ?? t.actCost[i], ...(swapped ? swapped.worst : t.others?.has(i)) ? { worst: true } : {}, ...isStart && t.seconds?.has(i) ? { second: t.seconds.get(i) } : {} } : {},
+      ...action ? { action, actionCost: swapped?.cost ?? t.actCost[i], ...(swapped ? swapped.worst : t.others?.has(i)) ? { worst: true } : {} } : {},
       ...action && (Number.isFinite(prefix) || Number.isFinite(suffix)) ? { rerollAbove: {
         ...Number.isFinite(prefix) ? { prefix } : {},
         ...Number.isFinite(suffix) ? { suffix } : {}
@@ -3396,7 +3409,7 @@ function buildItemState(data, item) {
   const prefixes = place(item.prefixes);
   const suffixes = place(item.suffixes);
   const desecrated = [...prefixes, ...suffixes].some((m) => m.desecrated === true);
-  const state = { base, level: item.level, rarity: item.rarity, prefixes, suffixes };
+  const state = { base, level: item.level, rarity: item.rarity, prefixes, suffixes, ...item.runes?.includes(ASTRIDS) ? { runeIn: true } : {} };
   return desecrated ? { ...state, desecrated: true } : state;
 }
 function mapFrontier(data, res, poolAssumed = false, prices) {
@@ -3528,6 +3541,7 @@ function actionLabel(data, action) {
   }
   if (action.currency === "alchemy") return "Alchemy";
   if (action.currency === "restart") return "Start over with a new base";
+  if (action.currency === "socket") return `Socket ${RUNE_BY_ID.get(action.rune)?.name ?? action.rune}`;
   if (action.currency === "perfect-essence") {
     if (action.remover) return `${data.mods.get(action.target)?.tiers[0]?.name ?? "Perfect Essence"} \xB7 removes the desecrated mod`;
     const sideLabel = action.side === "prefix" ? "Sinistral" : action.side === "suffix" ? "Dextral" : null;
@@ -3651,6 +3665,7 @@ function mapNode(data, nd, tierOf, label, after, locate) {
     blocked: nd.blocked.map(position),
     ...nd.obstacles ? { obstacles: nd.obstacles.map(position) } : {},
     ...nd.closed ? { closed: nd.closed } : {},
+    ...nd.runeIn ? { runeIn: nd.runeIn } : {},
     junkPrefixes: nd.junkPrefixes,
     junkSuffixes: nd.junkSuffixes,
     rarity: nd.rarity,
@@ -3675,7 +3690,6 @@ function mapNode(data, nd, tierOf, label, after, locate) {
     expectedCost: nd.expectedCost,
     ...nd.action ? { action: actionLabel(data, nd.action) + replaceNote(data, nd, after, locate) } : {},
     ...nd.actionCost !== void 0 ? { actionCost: nd.actionCost } : {},
-    ...nd.second ? { second: { action: actionLabel(data, nd.second.action), more: nd.second.more, ..."target" in nd.second.action ? { adds: label([nd.second.action.target]) } : {} } } : {},
     ...nd.action?.currency === "desecrate" ? { keepsOne: true } : {},
     ...nd.action?.currency === "essence" || nd.action?.currency === "perfect-essence" ? { named: true } : {},
     ...nd.rerollAbove !== void 0 ? { rerollAbove: nd.rerollAbove } : {}
@@ -5898,6 +5912,11 @@ function createActionSpace(params) {
         }
       }
     }
+    craftedOnes(s, push);
+    if (restart) push({ currency: "restart", cost: restart.cost }, restart.dist);
+    return acts;
+  };
+  const craftedOnes = (s, push) => {
     if (params.mark?.buy) {
       const { id: target } = params.mark;
       push({ currency: "perfect-essence", target, mark: true }, markOutcomes(s));
@@ -5917,11 +5936,29 @@ function createActionSpace(params) {
     if (removerSide !== void 0 && remover !== void 0) {
       push({ currency: "perfect-essence", target: remover, remover: true }, removerOutcomes(s, removerSide));
     }
-    if (restart) push({ currency: "restart", cost: restart.cost }, restart.dist);
-    return acts;
+  };
+  const fillsCrafted = (s, { action: a, dist }) => {
+    if (a.currency !== "perfect-essence") return false;
+    const cap = (limits.crafted ?? 1) - 1;
+    return a.mark || a.remover ? popcount(s.present & craftedPositions) >= cap : [...dist.keys()].some((k) => popcount(decodeState(k).present & craftedPositions) > cap);
+  };
+  const addedMoves = (s, first) => {
+    const acts = [];
+    if (markSideOf(s) !== void 0) return acts;
+    const push = pusher(acts);
+    if (s.rarity !== "rare") {
+      for (const e of essenceTargets) if (e.i >= first) push({ currency: "essence", target: e.target, tierIndex: e.tierIndex, level: e.level }, essenceOutcomes(s, e.i, e.tierIndex));
+      return acts;
+    }
+    const isNew = new Set(perfectTargets.filter((i) => i >= first).map((i) => representative(list[i]).id));
+    if (isNew.size === 0 && popcount(s.present & craftedPositions) < (limits.crafted ?? 1) - 1) return acts;
+    craftedOnes(s, push);
+    return acts.filter((a) => fillsCrafted(s, a) || a.action.currency === "perfect-essence" && isNew.has(a.action.target));
   };
   return {
     actionsOf,
+    addedMoves,
+    fillsCrafted,
     removeOutcomes,
     craftedPositions,
     addOutcomes: (s, floor, reveal, side2) => addOutcomes(s, floor, side2, s.rarity, void 0, false, reveal),
@@ -6636,7 +6673,7 @@ function createForgemark(params) {
     const more = (sd) => tag.room === sd ? 1 : 0;
     const [wp, ws] = [tag.wp ?? 0, tag.ws ?? 0];
     const { remover: _, ...uncrafted } = params;
-    const { actionsOf, reroll, pastOf } = createActionSpace({
+    const { actionsOf, addedMoves, reroll, pastOf } = createActionSpace({
       ...tag.room ? uncrafted : params,
       locked: true,
       ...tag.past ? { past: tag.past.n } : {},
@@ -6648,7 +6685,7 @@ function createForgemark(params) {
       fixedJunk: { prefix: tag.fjp - more("suffix"), suffix: tag.fjs - more("prefix") },
       encode: (present, blocked, jp, js, flagged, rarity) => forgedKey(encodeState(present, blocked, jp, js, flagged, rarity), tag)
     });
-    const made = { tag, reroll, pastOf, actionsOf: wp + ws > 0 ? (s) => [...actionsOf(s), ...waitingApart(s)] : actionsOf, limits: own };
+    const made = { tag, reroll, pastOf, addedMoves, actionsOf: wp + ws > 0 ? (s) => [...actionsOf(s), ...waitingApart(s)] : actionsOf, limits: own };
     classes.set(id, made);
     return made;
   };
@@ -7282,6 +7319,7 @@ var OpenMove = class extends Move {
   }
 };
 var redirected = (a, to, others) => others ? new OpenMove(a, to, others) : new Move(a.def, oddsOf(a), to, a.hands);
+var sureMove = (def, to) => new Move(def, { prob: Float64Array.of(1), selfProb: 0, selfAt: -1 }, [to], void 0);
 var renamed = (a, def) => new Move(def, oddsOf(a), a.to, a.hands);
 function movePool(took) {
   const share = oddsPool();
@@ -7444,7 +7482,7 @@ var JUDGED_AFTER = 1e4;
 var WHOLE_BELOW = 2e4;
 var FORGING_SHARE = 0.1;
 var FLUX_AND_MARKS = 4;
-function buildLattice(p, opts, fail, free) {
+function movesFor(p, opts) {
   const {
     data,
     start,
@@ -7459,15 +7497,12 @@ function buildLattice(p, opts, fail, free) {
     desecratedBit,
     conflicts,
     side,
-    fillCostOf,
     encode,
     isGoal,
-    onlyCanonical,
     restartKey,
     desecratable,
     forgemarkGrades,
     fracturing,
-    exaltPrice,
     remover,
     mark,
     fillers,
@@ -7495,14 +7530,11 @@ function buildLattice(p, opts, fail, free) {
     ...opts.policy ? { policy: opts.policy } : {},
     ...opts.restartCost === void 0 ? {} : { restart: { cost: opts.restartCost, dist: /* @__PURE__ */ new Map([[restartKey, 1]]) } }
   };
-  const { actionsOf, rolls, landingsOf, removeOutcomes, craftedPositions } = createActionSpace({ ...spaceParams, encode });
+  const { actionsOf, addedMoves, fillsCrafted, rolls, landingsOf, removeOutcomes, craftedPositions } = createActionSpace({ ...spaceParams, encode });
   const unmarked = (moves) => moves && ((s) => markSideOf(s) === void 0 ? moves(s) : []);
   const vialActions = !p.bloodvials || opts.restartCost === void 0 ? void 0 : unmarked(createBloodvial({ data, prices, policy: opts.policy, level, pools, list, encode, named: !p.symmetric }));
   const contempt = !p.contempt ? void 0 : createContempt({ prices, policy: opts.policy, list, side, limits, crafted: craftedPositions, removeOf: removeOutcomes });
   const fluxActions = typeof p.fluxes !== "object" ? void 0 : unmarked(createFluxes({ prices, policy: opts.policy, list, classes: p.classes, encode }));
-  const rarities = start.rarity === "rare" ? ["rare"] : start.rarity === "magic" ? ["magic", "rare"] : ["normal", "magic", "rare"];
-  const allStates = enumerateStates(n, side, desecratable, rarities, conflicts, onlyCanonical, limits, mark !== void 0, list.findIndex(isHybrid));
-  const unforgedCount = allStates.length;
   const carvedMask = list.reduce((m, _, i) => desecratedBit(i) ? m | bit(i) : m, 0);
   const statesOf = (tag) => enumerateStates(
     n,
@@ -7544,6 +7576,16 @@ function buildLattice(p, opts, fail, free) {
     twoMarks: loopSides(remover, opts.fullSideRules, spare, list),
     ...fracturing && opts.markedFracture !== false && !RULES.marksWait ? { orbBelow: opts.lockCeiling ?? Infinity } : {}
   });
+  const restartOnly = opts.restartCost === void 0 ? void 0 : [{ action: { currency: "restart", cost: opts.restartCost }, cost: opts.restartCost, dist: /* @__PURE__ */ new Map([[restartKey, 1]]) }];
+  const lockingMoves = (s) => !forge || markSideOf(s) !== void 0 ? [] : [...contempt?.(s) ?? [], ...forge.forgemarkActions(s), ...forge.waitingActions(s), ...fracturing ? fractureActions(s, list, prices, opts.restartCost !== void 0).map(forge.apart) : []];
+  return { actionsOf, addedMoves, fillsCrafted, landingsOf, vialActions, fluxActions, carvedMask, statesOf, finishedIn, strands, forge, restartOnly, lockingMoves };
+}
+function buildLattice(p, opts, fail, free) {
+  const { start, limits, list, n, conflicts, side, fillCostOf, encode, isGoal, onlyCanonical, restartKey, desecratable, exaltPrice, mark } = p;
+  const { actionsOf, landingsOf, vialActions, fluxActions, carvedMask, statesOf, finishedIn, strands, forge, restartOnly, lockingMoves } = movesFor(p, opts);
+  const rarities = start.rarity === "rare" ? ["rare"] : start.rarity === "magic" ? ["magic", "rare"] : ["normal", "magic", "rare"];
+  const allStates = enumerateStates(n, side, desecratable, rarities, conflicts, onlyCanonical, limits, mark !== void 0, list.findIndex(isHybrid));
+  const unforgedCount = allStates.length;
   const goalKeys = /* @__PURE__ */ new Set();
   const forgedFill = /* @__PURE__ */ new Map();
   for (const k of allStates) {
@@ -7571,7 +7613,6 @@ function buildLattice(p, opts, fail, free) {
   const forging = [];
   const classes = [];
   let brickAt = -1;
-  const restartOnly = opts.restartCost === void 0 ? void 0 : [{ action: { currency: "restart", cost: opts.restartCost }, cost: opts.restartCost, dist: /* @__PURE__ */ new Map([[restartKey, 1]]) }];
   let brick = vialActions !== void 0;
   if (forge) {
     const perSlot = opts.fillOnFinish ? exaltPrice ?? 0 : 0;
@@ -7581,9 +7622,7 @@ function buildLattice(p, opts, fail, free) {
       if (late(i)) return tooSlow();
       const key2 = allStates[i];
       if (goalKeys.has(key2)) continue;
-      const s = decodeState(key2);
-      if (markSideOf(s) !== void 0) continue;
-      const defs = [...contempt?.(s) ?? [], ...forge.forgemarkActions(s), ...forge.waitingActions(s), ...fracturing ? fractureActions(s, list, prices, opts.restartCost !== void 0).map(forge.apart) : []];
+      const defs = lockingMoves(decodeState(key2));
       if (defs.length === 0) continue;
       forging[i] = defs;
       for (const def of defs) {
@@ -7753,6 +7792,7 @@ function buildLattice(p, opts, fail, free) {
     canReachPushForward,
     canReach,
     landingsOf,
+    strands,
     bytes: taken + compiler.bytes()
   };
 }
@@ -7894,7 +7934,7 @@ function flatMoves(compiled, V, valueOf) {
 }
 
 // packages/optimizer/src/markovSeed.ts
-function projectPlan(seed, positions, keys) {
+function projectPlan(seed, positions, keys, sameBones = false) {
   const at = new Map(seed.keys.map((k, j) => [k, j]));
   const name = (ids) => [...ids].sort().join(",");
   const theirs = new Map(seed.positions.map((ids, j) => [name(ids), j]));
@@ -7910,14 +7950,18 @@ function projectPlan(seed, positions, keys) {
   };
   return (i) => {
     const s = decodeState(keys[i]);
-    if (s.flagged !== FLAG_NONE) return void 0;
+    if (s.flagged !== FLAG_NONE && !sameBones) return void 0;
+    const on = flaggedTarget(s.flagged);
+    if (on >= 0 && to[on] < 0) return void 0;
+    const flagged = on < 0 ? s.flagged : flagTarget(to[on]);
     const present = remap(s.present);
     const blocked = remap(s.blocked);
     if (present === void 0 || blocked === void 0) return void 0;
     const fp = s.forge === void 0 ? 0 : s.forge.fp < 0 ? void 0 : remap(s.forge.fp);
     if (fp === void 0) return void 0;
-    const plain2 = encodeState(present, blocked, s.jp, s.js, FLAG_NONE, s.rarity);
-    const j = at.get(s.forge === void 0 ? plain2 : forgedKey(plain2, { ...s.forge, fp }));
+    const plain2 = encodeState(present, blocked, s.jp, s.js, flagged, s.rarity);
+    const key2 = s.forge === void 0 ? plain2 : forgedKey(plain2, { ...s.forge, fp });
+    const j = (hasRuneIn(keys[i]) ? at.get(withRuneKey(key2)) : void 0) ?? at.get(key2);
     const a = j === void 0 ? -1 : seed.act[j];
     return a < 0 ? void 0 : seed.actions[a];
   };
@@ -8093,7 +8137,7 @@ function solveLattice(p, l, opts, fail, plan) {
   for (let i = 0; i < N; i++) if (canReachPushForward[i] !== 1) V[i] = Infinity;
   if (plan) V.set(plan.costs);
   const offers = offerValuer(V, widestOffer);
-  const { keepWeights, valueOf, last } = offers;
+  const { keepWeights, valueOf, scratch, last } = offers;
   const began = Date.now();
   const deadline = opts.maxMillis === void 0 ? Infinity : began + opts.maxMillis;
   const DEADLINE_CHECK = 32;
@@ -8148,15 +8192,46 @@ function solveLattice(p, l, opts, fail, plan) {
     }
     return false;
   };
+  let settledOn;
   let costed = false;
+  let costing;
   const evaluateClosedForm = (pol, evalCap, hurry) => {
-    const wTo = new Array(N);
-    const wPr = new Array(N);
-    const moveCost = new Float64Array(N);
-    const isTerm = new Uint8Array(N);
-    const cOf = new Float64Array(N);
-    const qOf = new Float64Array(N);
+    const was = costing;
+    costing = void 0;
+    const wTo = was?.to ?? new Array(N);
+    const wPr = was?.prob ?? new Array(N);
+    const moveCost = was?.cost ?? new Float64Array(N);
+    const isTerm = was?.isTerm ?? new Uint8Array(N);
+    const cOf = was?.c ?? new Float64Array(N);
+    const qOf = was?.q ?? new Float64Array(N);
+    const changed = was && new Uint8Array(N);
     for (let i = 0; i < N; i++) {
+      const k = pol[i];
+      if (changed) {
+        if (k === was.pol[i] && (isTerm[i] === 1 || !compiled[i][k].hands)) continue;
+        if (k === was.pol[i]) {
+          const a2 = compiled[i][k];
+          const w = scratch.subarray(0, a2.to.length);
+          keepWeights(a2, w);
+          const spent = a2.cost + (last.throw > 0 ? last.throw * a2.rerollCost : 0);
+          const had = wPr[i];
+          let [then, now] = [moveCost[i], spent];
+          for (let j = 0; j < w.length; j++) {
+            const v = V[a2.to[j]];
+            if (had[j] > 0) then += had[j] * v;
+            if (w[j] > 0) now += w[j] * v;
+          }
+          if (!isCheaper(now, then)) continue;
+          changed[i] = 1;
+          wPr[i] = w.slice();
+          moveCost[i] = spent;
+          continue;
+        }
+        changed[i] = 1;
+        isTerm[i] = 0;
+        cOf[i] = 0;
+        qOf[i] = 0;
+      }
       if (isGoalIdx[i] === 1) {
         isTerm[i] = 1;
         cOf[i] = finishCost[i];
@@ -8166,7 +8241,6 @@ function solveLattice(p, l, opts, fail, plan) {
         isTerm[i] = 1;
         continue;
       }
-      const k = pol[i];
       if (k < 0) {
         isTerm[i] = 1;
         cOf[i] = Infinity;
@@ -8191,13 +8265,14 @@ function solveLattice(p, l, opts, fail, plan) {
         moveCost[i] = a.cost + (last.throw > 0 ? last.throw * a.rerollCost : 0);
       }
     }
-    const settled = solveChain({ n: N, isTerm, to: wTo, prob: wPr, cost: moveCost }, cOf, qOf, {
+    const settled = solveChain({ n: N, isTerm, to: wTo, prob: wPr, cost: moveCost, ...changed ? { changed } : {} }, cOf, qOf, {
       tol,
       sweeps: Math.min(evalCap ?? maxIters, maxIters),
       late,
       hurry
     });
     if (!settled) return false;
+    if (l.late && !hurry?.used) costing = { pol: pol.slice(), to: wTo, prob: wPr, cost: moveCost, isTerm, c: cOf, q: qOf };
     const si = idxOfState.get(restartKey);
     const qs = qOf[si];
     if (!(qs < 1)) return false;
@@ -8307,7 +8382,10 @@ function solveLattice(p, l, opts, fail, plan) {
           moved++;
         } else if (!opts.iterativeEval && best < V[i] * (1 - SETTLED)) changed++;
       }
-      if (round > 0 && changed === 0 && settled && !hurried) return true;
+      if (round > 0 && changed === 0 && settled && !hurried) {
+        settledOn = pol;
+        return true;
+      }
       const landing = hurried && moved === 0;
       if (landing) hurrying = false;
       if (!canRestart && !opts.iterativeEval && !landing) for (let k = 0; k < SWEEPS_DOWN && !late(); k++) sweepDown(pol);
@@ -8345,7 +8423,7 @@ function solveLattice(p, l, opts, fail, plan) {
   };
   const seededPolicy = (seed2) => {
     const pol = heuristicPolicy();
-    const moveAt = projectPlan(seed2, list.map(idsOf), allStates);
+    const moveAt = projectPlan(seed2, list.map(idsOf), allStates, opts.lateRune !== void 0);
     for (let i = 0; i < N; i++) {
       if (isGoalIdx[i] === 1 || canReach[i] !== 1) continue;
       const m = moveAt(i);
@@ -8401,7 +8479,7 @@ function solveLattice(p, l, opts, fail, plan) {
     }
     emitSolve(1e3);
   }
-  return { V, converged, bound, offers };
+  return { V, converged, bound, offers, moves: settledOn };
 }
 
 // packages/optimizer/src/markovStages.ts
@@ -9133,6 +9211,7 @@ function tried(p, l, solved, best, levels, opts, fail, { deadline, most, bar: [l
 var isWhittledMove = (a) => a.currency === "chaos" && a.whittling === true;
 
 // packages/optimizer/src/markovLocate.ts
+var NO_RUNE = "This plan never has Astrid\u2019s Creativity in an item like that one.";
 function ownLeft(item, own) {
   const on = [...item.prefixes, ...item.suffixes];
   return own.reduce((left, o, j) => on.some((m) => m.modId === o.modId && m.tierName === o.tierName && m.fractured !== true) ? left | bit(j) : left, 0);
@@ -9177,7 +9256,9 @@ function keyOfItem(table, data, item) {
     return { ok: false, reason: "That item has a resistance a Flux could pick, and this plan can\u2019t follow what it would become." };
   }
   const s = classifyStart(data, item, list, idxOf, new Map(at.blocks), false, at.marks === true);
-  const key2 = encoderFor(at.classes.map((c) => [...c]))(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity);
+  const bare = encoderFor(at.classes.map((c) => [...c]))(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity);
+  if (!at.lateRune && Boolean(item.runeIn) !== Boolean(at.runeIn)) return { ok: false, reason: item.runeIn ? NO_RUNE : "This plan has Astrid\u2019s Creativity in every item." };
+  const key2 = at.lateRune && item.runeIn ? withRuneKey(bare) : bare;
   const banded = at.bands && bandedKey(at.bands, at.classes, data, s, item, idxOf, new Map(at.blocks));
   if (banded !== void 0) {
     const index2 = table.keys.indexOf(banded);
@@ -9188,7 +9269,8 @@ function keyOfItem(table, data, item) {
   if (own >= 0) return { ok: true, key: mine, index: own, ...item.level !== at.level ? { level: item.level } : {} };
   const index = table.keys.indexOf(key2);
   if (index < 0) {
-    const rarityCode = key2.slice(key2.lastIndexOf(":") + 1);
+    if (key2 !== bare && table.keys.includes(bare)) return { ok: false, reason: NO_RUNE };
+    const rarityCode = bare.slice(bare.lastIndexOf(":") + 1);
     const holdsRarity = table.keys.some((k) => k.endsWith(`:${rarityCode}`));
     return {
       ok: false,
@@ -9458,6 +9540,365 @@ function ownPass(p, l, solved, opts, fail) {
   };
 }
 
+// packages/optimizer/src/markovRune.ts
+var craftedIn = (p) => p.list.reduce((m, t, i) => isEssenceMod(representative(t)) ? m | bit(i) : m, 0);
+function couldNeedRune(p) {
+  const places = popcount(craftedIn(p));
+  return places + (p.mark || p.remover ? 1 : 0) > (p.limits.crafted ?? 1) - 1;
+}
+function withLateRune(l, p, price, opts, fail) {
+  const { N } = l;
+  const positions = craftedIn(p);
+  const cap = (p.limits.crafted ?? 1) - 1;
+  const crafted = Uint8Array.from(l.allStates, (k) => popcount(decodeState(k).present & positions));
+  const needsIt = (i, a) => {
+    const { action: action2 } = a.def;
+    if (action2.currency !== "perfect-essence") return false;
+    return action2.mark || action2.remover ? crafted[i] >= cap : a.to.some((t) => crafted[t] > cap);
+  };
+  let needed = 0;
+  const entries = [];
+  const bare = l.compiled.map((acts, i) => {
+    if (crafted[i] > cap) return [];
+    const kept = acts.filter((a) => !needsIt(i, a));
+    if (kept.length === acts.length) return acts;
+    needed += acts.length - kept.length;
+    entries.push(i);
+    return kept;
+  });
+  if (needed === 0) return { lattice: l, needed };
+  const at = new Int32Array(N).fill(-1);
+  const order = [];
+  let bytes = 0;
+  const meet = (i) => {
+    if (at[i] < 0) {
+      at[i] = N + order.length;
+      order.push(i);
+    }
+  };
+  entries.forEach(meet);
+  for (let d = 0; d < order.length; d++) {
+    for (const a of l.compiled[order[d]]) {
+      if (a.isRestart) continue;
+      bytes += MOVE_BYTES + listBytes(a.to.length);
+      a.to.forEach(meet);
+      a.others?.().forEach(meet);
+    }
+  }
+  bytes += order.length * STATE_BYTES;
+  if (overRoom(opts.room, l.bytes + bytes)) return fail(OUT_OF_ROOM, { stoppedEarly: true, outOfRoom: true });
+  const there = (to) => to.map((t) => at[t]);
+  const action = { currency: "socket", rune: ASTRIDS, cost: price };
+  const socket = { action, cost: price };
+  const first = [...bare];
+  for (const i of entries) first[i] = [...bare[i], sureMove(socket, at[i])];
+  const second = order.map((i) => l.compiled[i].map((a) => a.isRestart ? a : redirected(a, there(a.to), a.others && (() => there(a.others())))));
+  const compiled = [...first, ...second];
+  const M = compiled.length;
+  const allStates = [...l.allStates, ...order.map((i) => withRuneKey(l.allStates[i]))];
+  const idxOfState = new Map(l.idxOfState);
+  for (let i = N; i < M; i++) idxOfState.set(allStates[i], i);
+  const isGoalIdx = new Uint8Array(M);
+  const finishCost = new Float64Array(M);
+  const goalKeys = /* @__PURE__ */ new Set();
+  for (let i = 0; i < M; i++) {
+    const from = i < N ? i : order[i - N];
+    if (l.isGoalIdx[from] !== 1 || i < N && crafted[i] > cap) continue;
+    isGoalIdx[i] = 1;
+    finishCost[i] = l.finishCost[from];
+    goalKeys.add(allStates[i]);
+  }
+  const drawn = (key2) => goalKeys.has(key2) || !goalKeys.has(withRuneKey(key2)) ? key2 : withRuneKey(key2);
+  const canReachPushForward = prob1(M, compiled, isGoalIdx, false);
+  return {
+    needed,
+    lattice: {
+      ...l,
+      late: true,
+      allStates,
+      idxOfState,
+      N: M,
+      compiled,
+      goalKeys,
+      isGoalIdx,
+      finishCost,
+      goalKey: drawn(l.goalKey),
+      magicGoalKey: l.magicGoalKey === void 0 ? void 0 : drawn(l.magicGoalKey),
+      cheapestAction: Math.min(l.cheapestAction, price),
+      bytes: l.bytes + bytes,
+      canReachPushForward,
+      canReach: l.canRestart ? prob1(M, compiled, isGoalIdx, true) : canReachPushForward
+    }
+  };
+}
+function sameCraft(a, b) {
+  const n = a.list.length;
+  const told = (p) => JSON.stringify([
+    p.list.slice(0, n).map((t) => [t.mods.map((m) => [m.mod.id, m.minIndex]), t.twin, t.obstacle, t.fractured]),
+    p.classes,
+    p.restartKey,
+    p.level,
+    p.spare,
+    p.goalMasks.map((m) => m & bit(n) - 1),
+    p.remover?.mods,
+    p.mark,
+    p.fillers,
+    p.fracturing,
+    p.forgemarkGrades,
+    p.desecratable,
+    p.bloodvials,
+    typeof p.fluxes,
+    p.lockCeiling
+  ]);
+  return b.list.slice(n).every((t) => t.twin) && told(a) === told(b);
+}
+function runeOnTop(had, p, price, opts, fail) {
+  const { lattice: l, solved } = had;
+  const { N } = l;
+  const from = had.problem.list.length;
+  if (p.contempt || opts.fillOnFinish) return void 0;
+  const space = movesFor(p, opts);
+  const { forge, restartOnly } = space;
+  const ONE_JUNK = [{ fp: 0, fjp: 1, fjs: 0 }, { fp: 0, fjp: 0, fjs: 1 }];
+  if (!restartOnly && [...had.problem.list.map((_, i) => ({ fp: bit(i), fjp: 0, fjs: 0 })), ...ONE_JUNK].some((t) => l.strands(t) !== space.strands(t))) return void 0;
+  const finishing = /* @__PURE__ */ new Set();
+  for (const k of l.goalKeys) {
+    const { forge: tag } = decodeState(k);
+    if (tag) finishing.add(tagOf(tag));
+  }
+  const opened = /* @__PURE__ */ new Map();
+  const isOpened = ({ forge: tag }) => {
+    if (!restartOnly || !tag || tag.fp < 0 || closedOn(tag) > 0) return false;
+    const id = tagOf(tag);
+    if (finishing.has(id)) return false;
+    const known2 = opened.get(id) ?? !space.strands(tag);
+    opened.set(id, known2);
+    return known2;
+  };
+  const isFinished = (s) => (s.forge?.fp ?? 0) >= 0 && popcount(s.present & space.carvedMask) <= 1 && p.isGoal(s);
+  const movesAt = (s) => {
+    const all = () => {
+      if (!s.forge) {
+        const locking = space.lockingMoves(s);
+        const safe = restartOnly ? locking : locking.filter((d) => ![...d.dist.keys()].some((k) => {
+          const t = decodeState(k).forge;
+          return closedOn(t) === 0 && space.strands(t);
+        }));
+        return [...space.actionsOf(s), ...safe, ...space.vialActions?.(s) ?? [], ...space.fluxActions?.(s) ?? []];
+      }
+      if (s.forge.fp < 0 || restartOnly && closedOn(s.forge) === 0 && space.strands(s.forge)) return [];
+      return [...forge.classOf(s.forge).actionsOf(s), ...space.fluxActions?.(s) ?? []];
+    };
+    return all().filter((d) => d.action.currency !== "restart");
+  };
+  const addedTo = (s) => (s.forge?.fp ?? 0) < 0 ? [] : s.forge ? forge.classOf(s.forge).addedMoves(s, from) : space.addedMoves(s, from);
+  const isWayBack = (a) => a.isRestart && a.to.length > 0;
+  const startOver = l.compiled.find((acts) => acts.some(isWayBack))?.find(isWayBack);
+  const again = startOver ? [startOver] : [];
+  const giveUpAt = opts.buildMillis === void 0 ? Infinity : Date.now() + opts.buildMillis;
+  const isLate = (i) => giveUpAt !== Infinity && i % 64 === 0 && Date.now() > giveUpAt;
+  const tooSlow = () => fail("the clock ran out before every move of this craft was worked out", { stoppedEarly: true });
+  const tooBig = () => fail(OUT_OF_ROOM, { stoppedEarly: true, outOfRoom: true });
+  const first = [...l.compiled];
+  const keys = [...l.allStates];
+  const isGoal = Array.from(l.isGoalIdx);
+  const byName = /* @__PURE__ */ new Map();
+  const whole = [];
+  const known = Uint8Array.from(l.compiled, (acts, i) => acts.length > 0 || l.isGoalIdx[i] === 1 ? 1 : 0);
+  const inFirst = createCompiler({ get: (key2) => {
+    const i = l.idxOfState.get(key2);
+    if (i !== void 0) {
+      if (known[i] === 0) {
+        known[i] = 1;
+        whole.push(i);
+      }
+      return i;
+    }
+    let n = byName.get(key2);
+    if (n === void 0) {
+      byName.set(key2, n = keys.length);
+      keys.push(key2);
+      isGoal.push(0);
+      whole.push(n);
+    }
+    return n;
+  } });
+  const added = /* @__PURE__ */ new Map();
+  const shared = Uint8Array.from(l.compiled, (acts) => acts.length > 0 ? 1 : 0);
+  const sockets = [];
+  let needed = 0;
+  const withoutIt = (i, s, defs) => {
+    const can = defs.filter((d) => !space.fillsCrafted(s, d));
+    if (can.length < defs.length) {
+      needed += defs.length - can.length;
+      sockets.push(i);
+    }
+    return can;
+  };
+  for (let i = 0; i < N; i++) {
+    if (shared[i] === 0) continue;
+    if (isLate(i)) return tooSlow();
+    const s = decodeState(keys[i]);
+    if (isOpened(s)) {
+      shared[i] = 0;
+      whole.push(i);
+      continue;
+    }
+    const more2 = addedTo(s);
+    if (more2.length === 0) continue;
+    added.set(i, more2);
+    const can = withoutIt(i, s, more2);
+    if (can.length > 0) {
+      inFirst.add(i, keys[i], can);
+      first[i] = [...first[i], ...inFirst.movesOf(i)];
+    }
+  }
+  for (let d = 0; d < whole.length; d++) {
+    if (isLate(d)) return tooSlow();
+    const i = whole[d];
+    const s = decodeState(keys[i]);
+    if (isFinished(s)) {
+      isGoal[i] = 1;
+      first[i] = [];
+      continue;
+    }
+    inFirst.add(i, keys[i], withoutIt(i, s, movesAt(s)));
+    first[i] = [...inFirst.movesOf(i), ...again];
+  }
+  if (needed === 0) return { lattice: l, needed, plan: { moves: new Int32Array(0), costs: new Float64Array(0) } };
+  const F = keys.length;
+  const at = new Int32Array(F).fill(-1);
+  const inIt = /* @__PURE__ */ new Map();
+  const like = [];
+  const meet = (i) => {
+    if (at[i] < 0) {
+      at[i] = F + like.length;
+      like.push(i);
+      keys.push(keys[i]);
+    }
+    return at[i];
+  };
+  const inSecond = createCompiler({ get: (key2) => {
+    const i = l.idxOfState.get(key2) ?? byName.get(key2);
+    if (i !== void 0) return meet(i);
+    let n = inIt.get(key2);
+    if (n === void 0) {
+      inIt.set(key2, n = F + like.length);
+      like.push(-1);
+      keys.push(key2);
+    }
+    return n;
+  } });
+  const socket = { action: { currency: "socket", rune: ASTRIDS, cost: price }, cost: price };
+  for (const i of sockets) first[i] = [...first[i], sureMove(socket, meet(i))];
+  const second = [];
+  let bytes = 0;
+  for (let d = 0; d < like.length; d++) {
+    if (isLate(d)) return tooSlow();
+    if (d % 1024 === 0) {
+      if (overRoom(opts.room, l.bytes + bytes + inFirst.bytes() + inSecond.bytes())) return tooBig();
+      opts.onProgress?.({ phase: "actions", done: d, total: Math.max(F, like.length) });
+    }
+    const [i, key2] = [like[d], keys[F + d]];
+    if (i >= 0 && isGoal[i] === 1) {
+      isGoal.push(1);
+      second.push([]);
+      continue;
+    }
+    if (i >= 0 && shared[i] === 1) {
+      let [was, now] = [[], []];
+      const moves = l.compiled[i].map((a) => {
+        if (a.isRestart) return a;
+        if (a.to !== was) {
+          [was, now] = [a.to, a.to.map(meet)];
+          bytes += listBytes(now.length);
+        }
+        return redirected(a, now);
+      });
+      bytes += STATE_BYTES + MOVE_BYTES * moves.length;
+      const more2 = added.get(i);
+      if (more2) {
+        inSecond.add(F + d, key2, more2);
+        moves.push(...inSecond.movesOf(F + d));
+      }
+      second.push(moves);
+      isGoal.push(0);
+      continue;
+    }
+    const s = decodeState(key2);
+    const isDone = isFinished(s);
+    isGoal.push(isDone ? 1 : 0);
+    if (isDone) {
+      second.push([]);
+      continue;
+    }
+    inSecond.add(F + d, key2, movesAt(s));
+    second.push([...inSecond.movesOf(F + d), ...again]);
+  }
+  const compiled = [...first, ...second];
+  const M = compiled.length;
+  const allStates = keys.map((key2, n) => n < F ? key2 : withRuneKey(key2));
+  const idxOfState = new Map(l.idxOfState);
+  for (let n = N; n < M; n++) idxOfState.set(allStates[n], n);
+  const isGoalIdx = Uint8Array.from(isGoal);
+  const [made, more] = [inSecond.result(), inFirst.result()];
+  const canReach = l.canRestart && compiled.every((acts, n) => isGoalIdx[n] === 1 || acts.some((a) => a.isRestart)) ? new Uint8Array(M).fill(1) : prob1(M, compiled, isGoalIdx, l.canRestart);
+  const lattice = {
+    ...l,
+    late: true,
+    allStates,
+    idxOfState,
+    N: M,
+    compiled,
+    isGoalIdx,
+    canReach,
+    goalKeys: new Set(allStates.filter((_, n) => isGoalIdx[n] === 1)),
+    finishCost: new Float64Array(M),
+    // `fillOnFinish` is not built on
+    canReachPushForward: canReach,
+    // read only where there is no plan to start from
+    cheapestAction: Math.min(l.cheapestAction, made.cheapestAction, more.cheapestAction, price),
+    widestOffer: Math.max(l.widestOffer, made.widestOffer, more.widestOffer),
+    bytes: l.bytes + bytes + inFirst.bytes() + inSecond.bytes()
+  };
+  return { lattice, needed, plan: planFrom(had, lattice, (n) => n < F ? n : like[n - F], (i) => i >= 0 && i < N && shared[i] === 1) };
+}
+function planFrom({ lattice: l, solved }, { N: M, compiled, isGoalIdx, widestOffer }, likeOf, isShared) {
+  const costs = new Float64Array(M).fill(Infinity);
+  const moves = new Int32Array(M).fill(-1);
+  const { valueOf } = offerValuer(costs, widestOffer);
+  const cheapest = (acts, worth2) => {
+    let [k, least] = [-1, Infinity];
+    acts.forEach((a, j) => {
+      const v = worth2(a);
+      if (v < least) [k, least] = [j, v];
+    });
+    return k;
+  };
+  const theirs = solved.moves ?? Int32Array.from(l.compiled, (acts) => cheapest(acts, solved.offers.valueOf));
+  let open = [];
+  for (let n = 0; n < M; n++) {
+    const i = likeOf(n);
+    if (isGoalIdx[n] === 1) costs[n] = 0;
+    else if (isShared(i) && theirs[i] >= 0) {
+      costs[n] = solved.V[i];
+      moves[n] = theirs[i];
+    } else if (compiled[n].length > 0) open.push(n);
+  }
+  for (let left = -1; open.length !== left; ) {
+    left = open.length;
+    open = open.filter((n) => {
+      const k = cheapest(compiled[n], valueOf);
+      if (k >= 0) {
+        costs[n] = valueOf(compiled[n][k]);
+        moves[n] = k;
+      }
+      return k < 0;
+    });
+  }
+  return { moves, costs, atMost: costs };
+}
+
 // packages/optimizer/src/markovStarts.ts
 function startCandidates({ list, slotMasks, rarities, encode, valueAt, obstacles = 0 }) {
   const n = list.length;
@@ -9526,7 +9967,7 @@ var SURE_CHECK = 500;
 var MIN_RUNS = 64;
 var GIVE_UP_AFTER = 3;
 function replayPolicy(ctx, opts) {
-  const { data, start, list, idxOf, blocks, encode, policy, isGoal, costOf, removerOn, loosen, removers, finishCost, valueOf, restartCost, reroll, catalystTimes, bandedKey: bandedKey2, marks = false } = ctx;
+  const { data, start, list, idxOf, blocks, encode, policy, isGoal, costOf, removerOn, loosen, removers, finishCost, valueOf, restartCost, reroll, catalystTimes, lateRune, bandedKey: bandedKey2, marks = false } = ctx;
   const runs = Math.max(1, Math.floor(opts.runs));
   const rng = mulberry32(opts.seed ?? 1);
   const maxActions = opts.maxActions ?? 1e6;
@@ -9576,7 +10017,9 @@ function replayPolicy(ctx, opts) {
     }
     return s;
   };
-  const keyOf4 = (s, item) => bandedKey2?.(s, item) ?? (s.forge === void 0 ? encode(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity) : isBrick(s) ? BRICK_KEY : forgedKey(encodeState(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity), s.forge));
+  const plainKeyOf = (s) => s.forge === void 0 ? encode(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity) : isBrick(s) ? BRICK_KEY : forgedKey(encodeState(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity), s.forge);
+  const keyOf4 = (s, item) => bandedKey2?.(s, item) ?? (lateRune && item.runeIn ? withRuneKey(plainKeyOf(s)) : plainKeyOf(s));
+  const craftedCap = (item) => limitsOf(start.base).crafted - (lateRune && !item.runeIn ? 1 : 0);
   const isJunk = (p) => !p.fractured && !idxOf.has(p.modId) && !blocks.has(p.modId);
   const pickSome = (from, k) => {
     const pool = [...from];
@@ -9792,6 +10235,8 @@ function replayPolicy(ctx, opts) {
       }
       case "restart":
         return start;
+      case "socket":
+        return { ...item, runeIn: true };
       case "forgemark":
         return forgemark(action, item);
       case "mark":
@@ -9814,7 +10259,7 @@ function replayPolicy(ctx, opts) {
         const asked = resolveMod(data, action.target);
         if (action.mark) {
           const left = remove(item, action.side);
-          if (craftedOn(left) >= limitsOf(start.base).crafted) return void 0;
+          if (craftedOn(left) >= craftedCap(item)) return void 0;
           const open = ["prefix", "suffix"].filter((sd) => !sideFull(left, sd));
           return place(left, open[Math.floor(rng() * open.length)], { modId: asked.id, tierName: asked.tiers[0].name }, left.rarity);
         }
@@ -9824,7 +10269,7 @@ function replayPolicy(ctx, opts) {
         const addFull = (mod.type === "prefix" ? item.prefixes : item.suffixes).length >= capOf(item.rarity, mod.type, item);
         const mid = item.prefixes.length + item.suffixes.length === 0 ? item : remove(item, action.side ?? (addFull ? mod.type : void 0));
         if ((mod.type === "prefix" ? mid.prefixes : mid.suffixes).length >= capOf(mid.rarity, mod.type, mid)) return void 0;
-        if (craftedOn(mid) >= limitsOf(start.base).crafted) return void 0;
+        if (craftedOn(mid) >= craftedCap(item)) return void 0;
         const tier = Math.min(minIndex, mod.tiers.length - 1);
         return mod.eitherSide ? place(mid, mod.type, { modId: mod.id, tierName: mod.tiers[tier].name }, mid.rarity) : given(mid, mod, tier, mid.rarity);
       }
@@ -10157,6 +10602,7 @@ function tableFrame(p, l) {
       classes,
       locked: locked.map((lk) => lk.mod.id).sort(),
       ...mark ? { marks: true } : {},
+      ...l.late ? { lateRune: true } : (p.limits.crafted ?? 1) > 1 ? { runeIn: true } : {},
       ...lockCeiling === void 0 ? {} : { lockCeiling }
     }
   };
@@ -10183,8 +10629,7 @@ function planTable(f, plan) {
     locate: f.locate,
     ...f.removers ? { removers: f.removers } : {},
     ...f.without ? { without: f.without } : {},
-    ...plan.others ? { others: plan.others } : {},
-    ...plan.seconds ? { seconds: plan.seconds } : {}
+    ...plan.others ? { others: plan.others } : {}
   };
 }
 var LOOSENERS = [{ currency: "chaos" }, { currency: "chaos", strength: "greater" }, { currency: "chaos", strength: "perfect" }, { currency: "annul" }];
@@ -10212,16 +10657,20 @@ function readOut(p, l, s, opts, bones, fail, banded) {
   }
   const startCost2 = V[startIdx] ?? Infinity;
   if (!Number.isFinite(startCost2)) return fail("no policy reaches the target");
+  const bestAction = (k) => {
+    let best;
+    let bestVal = Infinity;
+    for (const a of compiled[idxOfState.get(k)]) {
+      const val = valueOf(a);
+      if (val < bestVal) {
+        bestVal = val;
+        best = a;
+      }
+    }
+    return best;
+  };
   const kindOf = ({ def: { action: { currency } } }) => currency === "greater-exalt" ? "exalt" : currency;
   const addedBy = (a, i) => (valueOf(a) - V[i]) * (a.hands ? 1 : 1 - a.selfProb);
-  const bestActions = (i) => {
-    const acts = compiled[i];
-    const least = (vals, may) => vals.reduce((at, val, k) => val < (vals[at] ?? Infinity) && may(acts[k]) ? k : at, -1);
-    const best = acts[least(acts.map(valueOf), () => true)];
-    const adds = acts.map((a) => addedBy(a, i));
-    const next = best === void 0 ? -1 : least(adds, (a) => kindOf(a) !== kindOf(best));
-    return { best, second: acts[next], more: adds[next] ?? Infinity };
-  };
   const eachRealized = (i, a, visit) => {
     if (!a.hands) {
       forEachOutcome(a, i, visit);
@@ -10256,14 +10705,12 @@ function readOut(p, l, s, opts, bones, fail, banded) {
   const outProb = [];
   const rerollAbove = new Float64Array(2 * N).fill(NaN);
   const others = /* @__PURE__ */ new Map();
-  const seconds = /* @__PURE__ */ new Map();
   for (let i = 0; i < N; i++) {
     outStart[i] = outTo.length;
     const key2 = allStates[i];
     if (goalKeys.has(key2)) continue;
-    const { best: a, second, more } = bestActions(i);
+    const a = bestAction(key2);
     if (!a) continue;
-    if (second) seconds.set(i, { action: published(second).action, more });
     const shown = published(a);
     if (shown.action.currency === "desecrate" && shown.action.echoes) {
       rerollAbove[2 * i] = last.bar.prefix;
@@ -10297,16 +10744,13 @@ function readOut(p, l, s, opts, bones, fail, banded) {
     outTo: Int32Array.from(outTo),
     outProb: Float64Array.from(outProb),
     rerollAbove,
-    ...others.size > 0 ? { others } : {},
-    seconds
+    ...others.size > 0 ? { others } : {}
   });
-  Object.defineProperty(table, "rivals", { enumerable: false, value: (i) => {
-    const { best } = bestActions(i);
-    if (!best) return [];
+  const bestOfEach = (i, sortOf, but) => {
     const byKind = /* @__PURE__ */ new Map();
     for (const a of compiled[i]) {
       const more = addedBy(a, i);
-      if (Number.isFinite(more) && kindOf(a) !== kindOf(best) && more < (byKind.get(kindOf(a))?.more ?? Infinity)) byKind.set(kindOf(a), { a, more });
+      if (Number.isFinite(more) && sortOf(a) !== but && more < (byKind.get(sortOf(a))?.more ?? Infinity)) byKind.set(sortOf(a), { a, more });
     }
     return [...byKind.values()].sort((x, y) => x.more - y.more).map(({ a, more }) => {
       const { action, cost } = published(a);
@@ -10320,7 +10764,16 @@ function readOut(p, l, s, opts, bones, fail, banded) {
       });
       return { action, cost, more, to, prob, ...a.others ? { worst: true } : {}, ...bar };
     });
+  };
+  const orbOf2 = (a) => {
+    const of = a.def.action;
+    return [kindOf(a), of.strength ?? "base", of.ancient, of.target, of.level, of.flux, of.vial].join(" ");
+  };
+  Object.defineProperty(table, "rivals", { enumerable: false, value: (i) => {
+    const best = bestAction(allStates[i]);
+    return best ? bestOfEach(i, kindOf, kindOf(best)) : [];
   } });
+  Object.defineProperty(table, "orbs", { enumerable: false, value: (i) => goalKeys.has(allStates[i]) ? [] : bestOfEach(i, orbOf2) });
   const { nodes, edges } = routeFrom(table, startIdx);
   const holdings = startCandidates({
     list,
@@ -10330,12 +10783,13 @@ function readOut(p, l, s, opts, bones, fail, banded) {
     obstacles: siblings.obstacles.prefix | siblings.obstacles.suffix,
     valueAt: (key2) => {
       const i = idxOfState.get(key2);
-      return i === void 0 ? void 0 : V[i];
+      const at = i !== void 0 && l.late && !Number.isFinite(V[i]) ? idxOfState.get(withRuneKey(key2)) ?? i : i;
+      return at === void 0 ? void 0 : V[at];
     }
   });
   const loosen = LOOSENERS.filter((action) => stepAvailable(prices, opts.policy, pricedStepOf(action))).sort((a, b) => actionCostOf(prices, a) - actionCostOf(prices, b))[0];
   const clearing = p.remover?.byPrice && { ...p.remover.byPrice, ...loosen ? { loosen } : {} };
-  const replay = opts.replay && bound === "exact" && (opts.replay.when?.(V[idxOfState.get(restartKey)]) ?? true) ? replayPolicy({
+  const playOut = opts.replay && bound === "exact" && (opts.replay.when?.(V[idxOfState.get(restartKey)]) ?? true) ? (replaying) => replayPolicy({
     data,
     start,
     list,
@@ -10357,6 +10811,7 @@ function readOut(p, l, s, opts, bones, fail, banded) {
     ...banded ? { bandedKey: banded.keyOf } : {},
     ...p.catalysts ? { catalystTimes: p.catalysts.times } : {},
     ...p.mark ? { marks: true } : {},
+    ...l.late ? { lateRune: true } : {},
     // An omened Desecration rerolls where the plan does, at the line the table records.
     ...prices.omens[ECHOES_OMEN] !== void 0 ? { reroll: {
       cost: prices.omens[ECHOES_OMEN],
@@ -10366,7 +10821,7 @@ function readOut(p, l, s, opts, bones, fail, banded) {
         return Number.isFinite(v) ? v : void 0;
       }
     } } : {}
-  }, opts.replay) : void 0;
+  }, replaying) : void 0;
   const bareIdx = idxOfState.get(encode(0, 0, 0, 0, FLAG_NONE, s0.rarity));
   const bareV = bareIdx === void 0 ? void 0 : V[bareIdx];
   const bare = bareV !== void 0 && Number.isFinite(bareV) ? bareV : void 0;
@@ -10389,7 +10844,8 @@ function readOut(p, l, s, opts, bones, fail, banded) {
     // a held item whose first phase did not settle has no plan known to finish.
     ...opts.keepRoutes && (bound === "exact" || bound === "upper" && finishesFrom(table, startIdx)) ? { routes: table } : {},
     ...opts.restartCost !== void 0 ? { restartCost: opts.restartCost } : {},
-    ...replay ? { replay } : {}
+    // Later where another plan may still take this one's place (`MarkovOptions.playLater`): it's played by whoever keeps it.
+    ...playOut && opts.playLater ? { playOut: () => playOut(opts.replay) } : playOut ? { replay: playOut(opts.replay) } : {}
   };
 }
 
@@ -10421,9 +10877,14 @@ function markovFromItem(data, rawPrices, start, targets, opts = {}) {
   const refuse = (reason, why = {}) => ({ answer: fail(reason, why) });
   const problem = resolveProblem(data, rawPrices, start, targets, opts, bones, refuse);
   if ("answer" in problem) return problem.answer;
-  const free = withoutLocks(problem, (o) => resolveProblem(data, rawPrices, start, targets, o, bones, refuse), opts, refuse);
+  const unneeded = () => ({ ...fail("no move of this craft needs Astrid\u2019s Creativity"), runeMoves: 0 });
+  if (opts.lateRune?.orNothing && !couldNeedRune(problem)) return unneeded();
+  const free = opts.lateRune ? void 0 : withoutLocks(problem, (o) => resolveProblem(data, rawPrices, start, targets, o, bones, refuse), opts, refuse);
   if (free && "answer" in free) return free.answer;
-  const lattice = buildLattice(problem, free?.then ?? opts, refuse, free);
+  const built2 = buildLattice(problem, free?.then ?? opts, refuse, free);
+  const late = opts.lateRune === void 0 || "answer" in built2 ? void 0 : withLateRune(built2, problem, opts.lateRune.price, opts, refuse);
+  if (late && !("answer" in late) && late.needed === 0 && opts.lateRune?.orNothing) return unneeded();
+  const lattice = late === void 0 ? built2 : "answer" in late ? late : late.lattice;
   const solved = "answer" in lattice ? lattice : solveLattice(problem, lattice, free?.then ?? opts, refuse);
   if (free?.plan && ("answer" in solved || solved.bound !== "exact")) {
     const bare = readOut(free.problem, plain(free.lattice), { ...free.plan, converged: false, bound: "upper" }, opts, bones, refuse);
@@ -10440,62 +10901,53 @@ function markovFromItem(data, rawPrices, start, targets, opts = {}) {
   }
   if ("answer" in lattice) return lattice.answer;
   if ("answer" in solved) return solved.answer;
+  if (late && !("answer" in late)) {
+    const result2 = readOut(problem, plain(lattice), solved, opts, bones, refuse);
+    if ("answer" in result2) return result2.answer;
+    return { ...result2, runeMoves: late.needed, ...whittlesHere(problem, opts) ? { omenUntried: true } : {} };
+  }
+  const kept = opts.keepBuilt ? { built: { problem, lattice, solved, opts } } : {};
   const omen = secondPass(problem, lattice, solved, opts, refuse);
   if (omen.kind === "plan") {
     const { w } = omen;
     const better = readOut(w.problem, w.lattice, omen.solved, opts, bones, refuse, { locate: { bands: w.levels.info }, without: solved.V, keyOf: whittledKeyOf(w) });
     if (!("answer" in better) && [...better.policy.values()].some(isWhittledMove)) {
-      return { ...better, whittled: { without: solved.V[lattice.idxOfState.get(problem.restartKey)], atBest: omen.atBest } };
+      return { ...better, ...kept, whittled: { without: solved.V[lattice.idxOfState.get(problem.restartKey)], atBest: omen.atBest } };
     }
   }
   const own = ownPass(problem, lattice, solved, opts, refuse);
   const result = own ? readOut(own.problem, own.lattice, own.solved, opts, bones, refuse, { locate: { own: own.own }, without: solved.V, keyOf: own.keyOf }) : readOut(problem, plain(lattice), solved, opts, bones, refuse);
   if ("answer" in result) return result.answer;
-  return omen.kind === "untried" ? { ...result, omenUntried: true } : result;
+  return { ...result, ...kept, ...omen.kind === "untried" ? { omenUntried: true } : {} };
 }
-var plain = ({ landingsOf: _landingsOf, bytes: _bytes, ...lattice }) => lattice;
-
-// packages/optimizer/src/markovNarrowed.ts
-var NARROWED_TRIES = 3;
-var BUILDING = 0.5;
-function narrowings(start, targets) {
-  const held = new Set([...start.prefixes, ...start.suffixes].map((p) => p.modId));
-  let lists = [[]];
-  for (const group of slotIndexGroups(targets)) {
-    const members = group.map((i) => targets[i]);
-    members.sort((a, b) => Number(held.has(b.modId)) - Number(held.has(a.modId)));
-    lists = lists.flatMap((l) => members.flatMap((t) => l.some((x) => x.modId === t.modId) ? [] : [[...l, t]]));
-  }
-  return lists.slice(0, NARROWED_TRIES);
+function runeFromPlan(data, rawPrices, had, start, targets, price, more) {
+  const { onProgress: _, seedFrom: __, maxMillis: ___, buildMillis: ____, ...same } = had.opts;
+  const opts = { ...same, ...more, lateRune: { price } };
+  const refuse = (reason, why = {}) => ({ answer: { expectedCost: Infinity, feasible: false, converged: true, bound: "exact", reason, nodes: [], edges: [], policy: /* @__PURE__ */ new Map(), ...why } });
+  const bones = boneRole(data, rawPrices, start, targets, opts.policy);
+  const problem = resolveProblem(data, rawPrices, start, targets, opts, bones, refuse);
+  if ("answer" in problem || !sameCraft(had.problem, problem)) return void 0;
+  const given = (answer) => ({ needed: answer.runeMoves ?? 1, cost: Infinity, bound: answer.bound, read: () => answer });
+  const on = couldNeedRune(problem) ? runeOnTop(had, problem, price, opts, refuse) : { needed: 0 };
+  if (!on) return void 0;
+  if ("answer" in on) return given(on.answer);
+  if (on.needed === 0 || !("lattice" in on)) return given({ ...refuse("no move of this craft needs Astrid\u2019s Creativity").answer, runeMoves: 0 });
+  const { lattice, plan, needed } = on;
+  const solved = solveLattice(problem, lattice, opts, refuse, plan);
+  if ("answer" in solved) return given(solved.answer);
+  return {
+    needed,
+    cost: solved.V[lattice.idxOfState.get(problem.restartKey)],
+    bound: solved.bound,
+    read: () => {
+      const result = readOut(problem, plain(lattice), solved, opts, bones, refuse);
+      if ("answer" in result) return result.answer;
+      return { ...result, runeMoves: needed, ...whittlesHere(problem, opts) ? { omenUntried: true } : {} };
+    }
+  };
 }
-function hasLocks(data, prices, start, targets, opts, res) {
-  const p = resolveProblem(data, prices, start, targets, opts, void 0, () => ({ answer: res }));
-  return !("answer" in p) && (p.fracturing || p.forgemarkGrades.length > 0);
-}
-function markovNarrowed(data, prices, start, targets, opts, res) {
-  const ranOut = res.stoppedEarly === true || res.feasible && res.bound !== "exact";
-  if (opts.restartCost !== void 0 || !ranOut || res.underLockFree) return res;
-  const { replay: _replay, onProgress, ...same } = opts;
-  let best = res;
-  const lists = narrowings(start, targets);
-  const tries = lists[0]?.length === targets.length && !hasLocks(data, prices, start, targets, opts, res) ? [] : lists;
-  tries.forEach((t, k) => {
-    const r = markovFromItem(data, prices, start, t, {
-      ...same,
-      forgemarks: false,
-      fracturing: false,
-      whittling: false,
-      ...onProgress ? { onProgress: (p) => {
-        const f = p.done / Math.max(1, p.total);
-        onProgress({ phase: "narrowed", done: k + (p.phase === "actions" ? f * BUILDING : BUILDING + f * (1 - BUILDING)), total: tries.length });
-      } } : {}
-    });
-    if (!r.feasible || r.bound === "lower") return;
-    const known = best.feasible && best.bound !== "lower";
-    if (!known || r.expectedCost < best.expectedCost) best = { ...r, converged: false, bound: "upper" };
-  });
-  return best === res || !res.outOfRoom ? best : { ...best, outOfRoom: true };
-}
+var whittlesHere = (p, opts) => opts.whittling === true && whittles(p.prices, opts.policy, p.level).length > 0;
+var plain = ({ landingsOf: _landingsOf, strands: _strands, bytes: _bytes, ...lattice }) => lattice;
 
 // packages/optimizer/src/markovBuildUp.ts
 var BUILD_UP_MIN_GROUPS = 4;
@@ -10595,6 +11047,48 @@ function markovLocksLast(data, prices, start, targets, opts, smaller) {
     } } : {}
   });
   return locked.feasible && locked.bound === "exact" ? locked : free;
+}
+
+// packages/optimizer/src/markovNarrowed.ts
+var NARROWED_TRIES = 3;
+var BUILDING = 0.5;
+function narrowings(start, targets) {
+  const held = new Set([...start.prefixes, ...start.suffixes].map((p) => p.modId));
+  let lists = [[]];
+  for (const group of slotIndexGroups(targets)) {
+    const members = group.map((i) => targets[i]);
+    members.sort((a, b) => Number(held.has(b.modId)) - Number(held.has(a.modId)));
+    lists = lists.flatMap((l) => members.flatMap((t) => l.some((x) => x.modId === t.modId) ? [] : [[...l, t]]));
+  }
+  return lists.slice(0, NARROWED_TRIES);
+}
+function hasLocks(data, prices, start, targets, opts, res) {
+  const p = resolveProblem(data, prices, start, targets, opts, void 0, () => ({ answer: res }));
+  return !("answer" in p) && (p.fracturing || p.forgemarkGrades.length > 0);
+}
+function markovNarrowed(data, prices, start, targets, opts, res) {
+  const ranOut = res.stoppedEarly === true || res.feasible && res.bound !== "exact";
+  if (opts.restartCost !== void 0 || !ranOut || res.underLockFree) return res;
+  const { replay: _replay, onProgress, ...same } = opts;
+  let best = res;
+  const lists = narrowings(start, targets);
+  const tries = lists[0]?.length === targets.length && !hasLocks(data, prices, start, targets, opts, res) ? [] : lists;
+  tries.forEach((t, k) => {
+    const r = markovFromItem(data, prices, start, t, {
+      ...same,
+      forgemarks: false,
+      fracturing: false,
+      whittling: false,
+      ...onProgress ? { onProgress: (p) => {
+        const f = p.done / Math.max(1, p.total);
+        onProgress({ phase: "narrowed", done: k + (p.phase === "actions" ? f * BUILDING : BUILDING + f * (1 - BUILDING)), total: tries.length });
+      } } : {}
+    });
+    if (!r.feasible || r.bound === "lower") return;
+    const known = best.feasible && best.bound !== "lower";
+    if (!known || r.expectedCost < best.expectedCost) best = { ...r, converged: false, bound: "upper" };
+  });
+  return best === res || !res.outOfRoom ? best : { ...best, outOfRoom: true };
 }
 
 // packages/optimizer/src/markovBoneFree.ts
@@ -11340,6 +11834,7 @@ function specOf(t, a) {
     case "bloodvial":
     case "flux":
     case "contempt":
+    case "socket":
       return void 0;
     // no rule names these yet (v1)
     case "exalt": {
@@ -12654,8 +13149,79 @@ function optimizeItem(eng, item, targets, opts = {}) {
   return saidWhy(eng, start, tiers, opts.policy, mapFrontier(data, res, usesAssumedPool(item.runes ?? []), pricesForBase(prices, start.base)));
 }
 function optimizeItemMarkov(eng, item, wanted, asked = {}, withoutBones, countUses = false) {
+  const { lateRune: offered, ...options } = asked;
+  const lateRune = item.runes?.includes(ASTRIDS) ? void 0 : offered;
+  const { solved, late } = solvedWith(eng, item, wanted, options, withoutBones, lateRune);
+  const { shown, twinsUntried } = solved;
+  const res = lateRune && solved.res.playOut ? { ...solved.res, replay: solved.res.playOut() } : solved.res;
+  const uses = countUses && res.routes ? markovUses(res.routes, pricesForBase(eng.prices, solved.state.base)) : void 0;
+  const mapped = mapMarkov(eng.data, res, usesAssumedPool(item.runes ?? []), shown, uses);
+  return { ...mapped, ...twinsUntried ? { twinsUntried: true } : {}, ...late ? { lateRune: late } : {} };
+}
+var socketsIt = ({ res }) => res.nodes.some((n) => n.action?.currency === "socket");
+function solvedWith(eng, item, wanted, options, withoutBones, lateRune) {
+  if (!lateRune) return { solved: solveMarkov(eng, item, wanted, options, withoutBones) };
+  const later = { ...options, playLater: true };
+  if (lateRune.only) {
+    const solved = solveMarkov(eng, item, wanted, { ...later, lateRune: { price: lateRune.price, orNothing: true } }, withoutBones, true);
+    return { solved, late: { used: socketsIt(solved) } };
+  }
+  return withRune(eng, item, wanted, options, lateRune, solveMarkov(eng, item, wanted, { ...later, keepBuilt: true }, withoutBones), withoutBones);
+}
+function withRune(eng, item, wanted, options, lateRune, bare, withoutBones) {
   const { data, prices } = eng;
-  const state = buildItemState(data, item);
+  const without = bare.res;
+  const opts = { ...options, playLater: true, lateRune: { price: lateRune.price } };
+  if (!without.feasible) {
+    if (without.stoppedEarly) return { solved: bare, late: { used: false, untried: true } };
+    const only = solveMarkov(eng, item, wanted, opts, withoutBones, true);
+    return { solved: only, late: { used: socketsIt(only) } };
+  }
+  if (without.bound !== "exact" || !without.routes) return { solved: bare, late: { used: false, untried: true } };
+  const state = runeReady(bare.state);
+  const targets = asHeld(data, item, wanted);
+  const twins = twinsFor(data, state, toTierTargets(data, targets), buyable(data, prices, opts.policy));
+  const offer = perfectOffer(data, prices, state, twins, opts.policy);
+  const tiers = offer && worthOffering(offer, without) ? offer.tiers : twins;
+  const gear = asGear(state, opts);
+  const told = (moves) => gear.onProgress ? { onProgress: (p) => {
+    gear.onProgress({ phase: "rune", done: p.phase === "actions" ? moves * p.done / p.total : moves + (1 - moves) * p.done / p.total, total: 1 });
+  } } : {};
+  const wholly = () => {
+    const lockCeiling = lockCeilingOf(without, opts.restartCost);
+    const res = markovFromItem(data, prices, state, tiers, {
+      ...gear,
+      lateRune: { price: lateRune.price, orNothing: true },
+      seedFrom: without.routes,
+      ...lockCeiling === void 0 ? {} : { lockCeiling },
+      ...told(0.8)
+    });
+    return { needed: res.runeMoves ?? 1, cost: res.expectedCost, bound: res.bound, read: () => res };
+  };
+  const { maxMillis, buildMillis } = gear;
+  const made = (bare.built && runeFromPlan(
+    data,
+    prices,
+    bare.built,
+    state,
+    tiers,
+    lateRune.price,
+    { ...maxMillis === void 0 ? {} : { maxMillis }, ...buildMillis === void 0 ? {} : { buildMillis }, ...told(0.4) }
+  )) ?? wholly();
+  if (made.needed === 0) return { solved: bare, late: { used: false } };
+  if (!Number.isFinite(made.cost) || made.bound !== "exact") return { solved: bare, late: { used: false, untried: true } };
+  const paid = opts.restartCost ?? 0;
+  if (made.cost + paid > (1 - lateRune.worth) * (without.expectedCost + paid)) return { solved: bare, late: { used: false, other: made.cost } };
+  return { solved: { res: made.read(), state, shown: shownAs(targets, tiers), twinsUntried: false }, late: { used: true, other: without.expectedCost, ...lateRune.both ? { without: mapMarkov(data, without, false, bare.shown) } : {} } };
+}
+var runeReady = (state) => {
+  const { runeIn: _in, ...rest } = state;
+  return { ...rest, base: withRunes(state.base, [ASTRIDS]) };
+};
+function solveMarkov(eng, item, wanted, asked, withoutBones, lateRune = false) {
+  const { data, prices } = eng;
+  const built2 = buildItemState(data, item);
+  const state = lateRune ? runeReady(built2) : built2;
   const gear = asGear(state, asked);
   const opts = gear.restartCost === void 0 && gear.maxMillis !== void 0 && gear.buildMillis === void 0 ? { ...gear, buildMillis: Math.max(BUILD_MILLIS, gear.maxMillis) } : gear;
   const targets = asHeld(data, item, wanted);
@@ -12673,9 +13239,11 @@ function optimizeItemMarkov(eng, item, wanted, asked = {}, withoutBones, countUs
     }
   }
   let played = tiers;
+  let ground = res.built;
   const offer = perfectOffer(data, prices, state, tiers, opts.policy);
   if (offer && worthOffering(offer, res)) {
     const offered = solve(offer.tiers);
+    ground = offered.built ?? ground;
     if (offerWins(offered, res)) {
       res = offered;
       played = offer.tiers;
@@ -12683,15 +13251,15 @@ function optimizeItemMarkov(eng, item, wanted, asked = {}, withoutBones, countUs
     }
   }
   res = markovNarrowed(data, prices, state, named, opts, res);
-  const shown = [...targets, ...played.flatMap((t) => {
+  return { ...ground ? { built: ground } : {}, res, state, shown: shownAs(targets, played), twinsUntried };
+}
+function shownAs(targets, played) {
+  return [...targets, ...played.flatMap((t) => {
     if (!t.essenceTwin) return [];
-    const named2 = played.findIndex((x) => !x.essenceTwin && x.slot === t.slot);
-    const tierDisplay2 = targets[named2]?.tierDisplay;
+    const named = played.findIndex((x) => !x.essenceTwin && x.slot === t.slot);
+    const tierDisplay2 = targets[named]?.tierDisplay;
     return tierDisplay2 === void 0 ? [] : [{ modId: t.modId, tierDisplay: tierDisplay2 }];
   })];
-  const uses = countUses && res.routes ? markovUses(res.routes, pricesForBase(prices, state.base)) : void 0;
-  const mapped = mapMarkov(data, res, usesAssumedPool(item.runes ?? []), shown, uses);
-  return twinsUntried ? { ...mapped, twinsUntried: true } : mapped;
 }
 var asGear = (state, opts) => state.base.category === TABLET_CATEGORY ? { ownJunk: RULES.ownJunk, ...opts } : { whittling: true, abyssalMark: true, ownJunk: RULES.ownJunk, ...opts };
 var playsWhittling = (eng, baseId, policy) => eng.data.bases.get(baseId)?.category !== TABLET_CATEGORY && whittles(eng.prices, policy, Infinity).length > 0;
@@ -12851,8 +13419,8 @@ function within2(span, done, total2) {
   return span[0] + (span[1] - span[0]) * f;
 }
 var MDP_SPAN = {
-  costed: { actions: [0, 0.8], solve: [0.8, 1], omen: [1, 1], narrowed: [0, 1] },
-  swept: { actions: [0, 0.2], solve: [0.2, 1], omen: [1, 1], narrowed: [0, 1] }
+  costed: { actions: [0, 0.8], solve: [0.8, 1], omen: [1, 1], narrowed: [0, 1], rune: [1, 1] },
+  swept: { actions: [0, 0.2], solve: [0.2, 1], omen: [1, 1], narrowed: [0, 1], rune: [1, 1] }
 };
 var ITEM_PLAN = [0, 0.1];
 var ITEM_MDP = [0.1, 1];
@@ -12877,7 +13445,9 @@ var METHOD_SPANS = {
 };
 var BEFORE_NARROWED = 0.85;
 var BEFORE_OMEN = 0.8;
-function toFraction(p, how = "costed", omened = false) {
+var BEFORE_RUNE = 0.55;
+function toFraction(p, how = "costed", omened = false, runed = false) {
+  if (runed) return p.phase === "rune" ? within2([BEFORE_RUNE, 1], p.done, p.total) : BEFORE_RUNE * toFraction(p, how, omened);
   if (!omened || p.phase === "narrowed") return within2(MDP_SPAN[how][p.phase], p.done, p.total);
   return p.phase === "omen" ? within2([BEFORE_OMEN, 1], p.done, p.total) : BEFORE_OMEN * within2(MDP_SPAN[how][p.phase], p.done, p.total);
 }
@@ -12946,13 +13516,13 @@ function runSolve(loaded, req, onProgress) {
     let furthest = 0;
     let stoppedAt;
     const own = again ? 1 : BEFORE_NARROWED;
-    const stage = (from2, to, omened2 = false) => (p) => {
-      const f = toFraction(p, again ? "costed" : "swept", omened2);
+    const stage = (from2, to, omened2 = false, runed2 = false) => (p) => {
+      const f = toFraction(p, again ? "costed" : "swept", omened2, runed2);
       if (p.phase === "narrowed") stoppedAt ??= furthest;
       furthest = stoppedAt === void 0 ? Math.max(furthest, (from2 + (to - from2) * f) * own) : stoppedAt + (to - stoppedAt) * f;
       onProgress?.({ phase: p.phase, fraction: within2(mdpSpan2, furthest, 1) });
     };
-    const mdpReport = onProgress ? { onProgress: stage(again ? 0.3 : 0, 1, playsWhittling(eng, req.item.baseId, policy)) } : {};
+    const mdpReport = onProgress ? { onProgress: stage(again ? 0.3 : 0, 1, playsWhittling(eng, req.item.baseId, policy), req.lateRune !== void 0) } : {};
     const playOut = req.playOut ? { replay: {
       ...req.playOver ? { overCosts: req.playOver } : {},
       ...req.playWhen ? { when: req.playWhen } : {},
@@ -12965,6 +13535,7 @@ function runSolve(loaded, req, onProgress) {
       ...mdpReport,
       ...playOut,
       keepRoutes: true,
+      ...req.lateRune ? { lateRune: req.lateRune } : {},
       ...again ? { restartCost: req.another } : {}
     })));
     const remaining = clockLeft();
@@ -13047,7 +13618,7 @@ function runSolve(loaded, req, onProgress) {
   const omened = playsWhittling(sheet, mdpItem.baseId, policy);
   const report = (phase, span, pr, last = false) => {
     lastPhase = phase;
-    onProgress?.({ phase, fraction: within2(span, toFraction(pr, fromWhite || req.rebuyable ? "costed" : "swept", last && omened), 1) });
+    onProgress?.({ phase, fraction: within2(span, toFraction(pr, fromWhite || req.rebuyable ? "costed" : "swept", last && omened, last && req.lateRune !== void 0), 1) });
   };
   const mdpClock = clockLeft();
   const bonesClock = eff?.withBonesMillis === void 0 ? void 0 : Math.max(2e3, eff.withBonesMillis - (Date.now() - started));
@@ -13066,6 +13637,7 @@ function runSolve(loaded, req, onProgress) {
     // item's craft needs as much as a white base's. Only a white base (or a rebuyable item) can restart.
     ...fromWhite || req.rebuyable ? { restartCost: Math.max(0, baseCost - missSells) } : {},
     keepRoutes: true,
+    ...req.lateRune ? { lateRune: req.lateRune } : {},
     ...req.fillOnFinish ? { fillOnFinish: true } : {},
     ...req.smallLattice ? { heuristicSeed: true } : {},
     ...mdpClock === void 0 ? {} : { maxMillis: mdpClock },
@@ -13958,12 +14530,14 @@ function tradeUrl({ league, baseName, category, rarity, require: require2 = [], 
   return `${HOST}/trade2/search/poe2/${encodeURIComponent(league)}?q=${encodeURIComponent(JSON.stringify(query))}`;
 }
 export {
+  ASTRIDS,
   CATALYST_TAGS,
   RULES,
   aldurEats,
   chaosRemovalProbability,
   exaltProbability,
   gearSearch,
+  heldTierOf,
   indexPatch,
   indexPrices,
   isSettled,

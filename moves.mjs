@@ -133,13 +133,13 @@ const junkSides = { prefix: (s) => s.prefixes + s.lockedPrefixes, suffix: (s) =>
 const junkOf = (s) => junkSides.prefix(s) + junkSides.suffix(s);
 const rangeOf = (states, of) => [Math.min, Math.max].map((most) => most(...states.map(of)));
 
-/** What's on the item as far as anyone can know: what he wants that's on it, and how many modifiers he doesn't, fewest and most, on each side. */
+/** What's on the item as far as anyone can know: what he wants that's on it, how many modifiers he doesn't, fewest and most, on each side, and whether Astrid's Creativity is in it. */
 function itemOf(map, at) {
   const states = statesOf(at, map);
   const [{ n, have }] = states;
   return {
     rarity: n.rarity, have: n.present.map((m) => ({ type: m.type, says: map.say.mod(m), text: m.text, fractured: Boolean(n.fractured?.mods.includes(m.text)) })), also: have,
-    prefixes: rangeOf(states, junkSides.prefix), suffixes: rangeOf(states, junkSides.suffix), junk: rangeOf(states, junkOf), closed: { prefixes: n.closed?.prefixes ?? 0, suffixes: n.closed?.suffixes ?? 0 }, abyssalMark: n.abyssalMark, locked: hasLockedJunk(n),
+    prefixes: rangeOf(states, junkSides.prefix), suffixes: rangeOf(states, junkSides.suffix), junk: rangeOf(states, junkOf), closed: { prefixes: n.closed?.prefixes ?? 0, suffixes: n.closed?.suffixes ?? 0 }, abyssalMark: n.abyssalMark, locked: hasLockedJunk(n), ...(n.runeIn && { socketed: true }),
   };
 }
 
@@ -166,15 +166,16 @@ export function mixedOf(map, places) {
   const all = at.map(([n]) => n);
   const have = item.have.filter((h) => all.every((n) => n.present.some((m) => m.type === h.type && m.text === h.text))).map((h) => ({ ...h, fractured: all.every((n) => Boolean(n.fractured?.mods.includes(h.text))) }));
   const closed = (side) => Math.min(...all.map((n) => n.closed?.[side] ?? 0));
-  return { mixed: true, item: { ...item, have, also: [], closed: { prefixes: closed('prefixes'), suffixes: closed('suffixes') }, abyssalMark: all.every((n) => n.abyssalMark === item.abyssalMark) ? item.abyssalMark : undefined, locked: all.every(hasLockedJunk) }, toGo: mean(at, (n) => n.expectedCost ?? 0), secondsToGo: secondsFrom(at) };
+  const { socketed: _, ...known } = item;
+  return { mixed: true, item: { ...known, ...(all.every((n) => n.runeIn) && { socketed: true }), have, also: [], closed: { prefixes: closed('prefixes'), suffixes: closed('suffixes') }, abyssalMark: all.every((n) => n.abyssalMark === item.abyssalMark) ? item.abyssalMark : undefined, locked: all.every(hasLockedJunk) }, toGo: mean(at, (n) => n.expectedCost ?? 0), secondsToGo: secondsFrom(at) };
 }
 /**
  * Whether the item a card told of is the one at those places. After a click on the whole plan it said only what every item he could be holding has, so there can be more on it,
  * and one that's fractured on some of them wasn't said to be.
  */
 export function isAt(map, places, item) {
-  const { have, closed, abyssalMark } = mixedOf(map, places).item;
-  return abyssalMark === item.abyssalMark && closed.prefixes === item.closed.prefixes && closed.suffixes === item.closed.suffixes && item.have.every((m) => have.some((k) => k.text === m.text && (k.fractured || !m.fractured)));
+  const { have, closed, abyssalMark, socketed } = mixedOf(map, places).item;
+  return abyssalMark === item.abyssalMark && socketed === item.socketed && closed.prefixes === item.closed.prefixes && closed.suffixes === item.closed.suffixes && item.have.every((m) => have.some((k) => k.text === m.text && (k.fractured || !m.fractured)));
 }
 
 const HARDLY = 0.01; // of what it could be, by share: a move that's right for all but that is right

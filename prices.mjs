@@ -33,6 +33,7 @@ const ALWAYS = new Map([
   ...['Komaki', 'Eldra', 'Rithva', 'Sevira'].map((who) => [`bloodvial:${who.toLowerCase()}`, `Bloodvial of ${who}`]),
   ...['Blazing', 'Chilling', 'Crackling', 'Void'].map((what) => [`flux:${what.toLowerCase()}`, `${what} Flux`]),
   ...['Passion', 'Breath', 'Ire', 'Betrayal'].map((what) => [`rune:${what.toLowerCase()}-of-aldur`, `${what} of Aldur`]),
+  ['rune:astrids-creativity', "Astrid's Creativity"],
 ]);
 /** The sheet's fallbacks for an essence or bone it doesn't list. They stand for no one item. */
 const NAMELESS = 'essence:perfect:Belts/PerfectEssence_FlaskChargeGeneration'; // on the sheet, but the engine has no such modifier

@@ -1,5 +1,6 @@
 // Turns a solved craft into the answer to read, in the project's format. No odds are worked out here.
 import { costOf, short } from './facts.mjs';
+import { ASTRIDS } from './read.mjs';
 import { LEANS, wayLines } from './routes.mjs';
 import { NOT_WORTH_IT, wantsChill } from './solve.mjs';
 
@@ -171,7 +172,7 @@ export function answer(facts) {
 const waysIn = (facts, { off }) => wayLines(facts.solved, { say: off, ways: facts.ways, share: shareOf, odds: facts.jewel || facts.guessed ? 'if what you want is half as likely' : `if what you want is ${rarerBy(facts)}% rarer` });
 
 /** What the answer puts in bold that the windows have a place of its own for: the figures, the move and what rules one out. */
-const HAS_A_PLACE = /^(Cheapest|Quicker|Few bases|Expect |Next move|You'll use|The game refuses |Look at what's fractured|When something you don't want gets fractured)/;
+const HAS_A_PLACE = /^(Cheapest|Quicker|Few bases|Expect |Next move|Uses a rune socket|You'll use|The game refuses |Look at what's fractured|When something you don't want gets fractured)/;
 const NOT_TRIED = "I haven't worked out what it costs with no "; // a route that ran out of time, which isn't in bold
 /** Everything else it puts in bold, a line each and without what's only for typing: the windows show these by the cost, so that nothing said here is hidden there. */
 export function warned(facts) {
@@ -219,11 +220,12 @@ function itemLines(facts, voice) {
 }
 
 /** What to know about the currencies this plan turns on. */
-function aboutLines(facts, { off }) {
-  const { craft, solved: { plan, markRarer }, last, vialSwings, wants } = facts;
+function aboutLines(facts, { off, inDiv, inChaos }) {
+  const { craft, solved: { plan, markRarer }, last, vialSwings, wants, socket } = facts;
   const breach = facts.breach && breachLine(facts.breach, (r) => `${costOf(facts, r).bound === 'exact' ? 'about ' : ''}${off(r)}`, facts);
   const lines = [];
   if (vialSwings) lines.push(`**It could be ${markRarer.failed ? 'far more' : off(markRarer)}: how often a vial brings each of its Bloodmarks is a guess.** See "Weakest number".`);
+  if (socket) lines.push(...socketLines(socket, { inDiv }));
   const picking = picksIn(plan, craft).length;
   if (craft.contempt && picking) lines.push(...contemptLines(craft.contempt, plan));
   else if (picking) lines.push(`A ${craft.picks} gives one of two crafted modifiers: "increased Effect of Prefixes", a suffix, or "increased Effect of Suffixes", a prefix. When that side is full, it takes one of its modifiers off. If you get the wrong one, that has to come off before you can use another.`);
@@ -232,6 +234,15 @@ function aboutLines(facts, { off }) {
   if (last) lines.push(`An item can't roll the same modifier twice, so this rolls ${last.copies === 2 && !last.strict ? 'any two of its Fire, Cold and Lightning versions' : `it beside its ${eats(last)} versions`}, and ${last.name} turns the others into ${title(last.element)} at the end.`);
   if (last?.strict) lines.push(`**Stop as soon as any ${last.copies} of the Fire, Cold and Lightning versions are on it at those tiers, whichever they are${wants.length > last.copies ? ', along with everything else you want' : ''}.** The plan below also wants particular ones, so it costs more than it has to.`);
   return lines;
+}
+/** That the rune socket goes to Astrid's Creativity, for good, and what keeping it free comes to. */
+function socketLines({ share, free, both, anyway }, { inDiv }) {
+  const why = both ? `${list(both)} are both crafted, and an item holds one crafted modifier, or two with that in.` : `It lets the item hold a second crafted modifier.`;
+  return [
+    `**Uses a rune socket${share < 0.995 ? ` on ${shareOf(share)} finished items` : ''}, for ${ASTRIDS}.** ${why} It's socket-bound, so that socket is gone for good. Socket it when a row says so and not before, because most bases never need it. One with no socket takes an Artificer's Orb first.`,
+    ...(free === undefined ? [] : [`With the socket kept free it's about ${inDiv(free)}. For those steps, add \`--without astrid\`.`]),
+    ...(anyway ? [`**You said to keep the rune socket free, and this can't be made that way.** Take one of those two out for that.`] : []),
+  ];
 }
 const picksIn = (plan, craft) => plan.rows.filter((r) => craft.picks && r.action.includes(craft.picks));
 
@@ -336,10 +347,10 @@ function oddsNotes({ solved: { plan }, jewel, read, pasted, last, vials, craft }
 }
 
 /** What has no price here, or no way into the engine. */
-function leftOutNotes({ noPrice, fluxesLeftOut, solved: { plan } }) {
+function leftOutNotes({ noPrice, unpricedToo, solved: { plan } }) {
   const notes = [];
   if (noPrice.length) notes.push(`${list(noPrice)} could bring it too, but I have no price for ${noPrice.length > 1 ? 'them' : 'it'} right now, so ${noPrice.length > 1 ? "they're" : "it's"} left out.`);
-  if (fluxesLeftOut.length) notes.push(`**Left out: ${list(fluxesLeftOut)},** because I have no price for ${fluxesLeftOut.length > 1 ? 'them' : 'it'} right now. With ${fluxesLeftOut.length > 1 ? 'them' : 'it'} this could be a lot cheaper.`);
+  if (unpricedToo.length) notes.push(`**Left out: ${list(unpricedToo)},** because I have no price for ${unpricedToo.length > 1 ? 'them' : 'it'} right now. With ${unpricedToo.length > 1 ? 'them' : 'it'} this could be a lot cheaper.`);
   if (plan.fluxes === 'strict') notes.push('The resistances you want need different tiers. A spare one only counts here when it\'s good enough for all of them, so there may be a cheaper way.');
   else if (plan.fluxes) notes.push(`**Fluxes are left out${plan.assumes.flux ? ' for the item you hold' : ''},** ${NO_FLUX[plan.fluxes]} With them this could be a lot cheaper.`);
   return notes;
@@ -352,6 +363,7 @@ function engineNotes({ solved: { plan }, untried, noise, shaky, missing, avoided
   if (untried.length) notes.push(untriedNote(untried));
   if (noise > ROUGH) notes.push(`There was only time to play this craft out ${plan.plays.toLocaleString('en-GB')} times on the real modifier list. So its average and its 80% figure could be up to ${percent(noise)} off without me seeing it. ${BIG}`);
   if (plan.omenUntried) notes.push("The engine couldn't settle whether the Omen of Whittling makes this cheaper, so it's left out.");
+  if (plan.astrids?.untried) notes.push(`**I couldn't work out in time whether ${ASTRIDS} makes this cheaper, so it's left out.**`);
   if (plan.withoutBones) notes.push('The engine ran out of time with desecration in, so this is the best route without it.');
   if (shaky.length) notes.push(`**Changed in a patch and not rechecked yet: ${list(shaky)}.** This leans on ${shaky.length > 1 ? 'them' : 'it'} (see mechanics.txt).`);
   if (missing.off.length) notes.push(`**Left out: ${list(missing.off)}.** I don't know that ${missing.off.length > 1 ? "they're" : "it's"} in this league (see mechanics.txt). With ${missing.off.length > 1 ? 'them' : 'it'} this could be cheaper.`);

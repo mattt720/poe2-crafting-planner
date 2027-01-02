@@ -6,14 +6,15 @@ import { HOUR } from './feeds.mjs';
 import { isOutdated, stamp } from './packed.mjs';
 import { isPlan, nameOf, timeOf, typedFor } from './plans.mjs';
 import { FRESH } from './prices.mjs';
+import { socketsOn } from './read.mjs';
 import { brokenCopies, brokenCrafts, copyTrouble, lostCrafts } from './saves.mjs';
-import { isJewel } from './solve.mjs';
+import { isJewel, isSocketed } from './solve.mjs';
 import { canGoBack, trailView } from './trail.mjs';
 import { whiteLink } from './trade.mjs';
 import { askedFor, easierFrom, levelFor, levelsFor, modsOn, tiersOf, withAll } from './tiers.mjs';
 import { amountOf, saleShown } from './typed.mjs';
 import { isSingle, stagesShown } from './whole.mjs';
-import { ageOf, cardView, finishedRows, heldRows, dayOf, missingFrom, moneyIn, namesOf, outlineOf, pastedRows, pricesView, routesView, savedView, stepsView, targetsOf, timesView, unpricedIn, versionView, wantsOf, worthShown } from './views.mjs';
+import { ageOf, cardView, finishedRows, heldRows, dayOf, missingFrom, moneyIn, namesOf, outlineOf, pastedRows, pricesView, routesView, savedView, socketRow, stepsView, targetsOf, timesView, unpricedIn, versionView, wantsOf, worthShown } from './views.mjs';
 
 /** `state` is the desk's, `data` the game's, `crafts` are the ones he keeps, `kept` is the one of those that has the plan on Versions, `alike` one of the same item from before, at any time setting, `trends` what Market trends knows, `vaal` the Vaal Orb page, `look` which of the two pages of a move he uses, `planner` which planner this is and whether there's a newer one, and `farOf` how far along a solve is, in percent. */
 export function shownOf(state, { data, crafts, kept, alike, trends, vaal, look, planner, farOf }) {
@@ -53,7 +54,9 @@ function footShown({ market, news, noPrices }, facts) {
   return { at: on.at, old: Date.now() - on.at > FRESH ? Math.round((Date.now() - on.at) / HOUR) : undefined, league: on.league, rate: (divine / chaos).toFixed(1), amber: [...warnings, ...(late ? [`The game text of ${late} isn't checked yet.`] : []), ...(facts?.unsure ?? news?.unsure ?? [])] };
 }
 
-const itemShown = (item, data, craft, ...his) => ({ name: item.itsName ?? item.baseName, base: item.baseName, rarity: item.rarity, about: `Item level ${item.level}${item.corrupted ? '\nCorrupted. The plan makes it before that.' : ''}`, rows: pastedRows(item, data, craft, ...his) });
+/** Those rows of an item he has, with Astrid's Creativity under them where that's in it. */
+const withSocket = (rows, isIn) => (isIn ? [...rows, [socketRow()]] : rows);
+const itemShown = (item, data, craft, ...his) => ({ name: item.itsName ?? item.baseName, base: item.baseName, rarity: item.rarity, about: `Item level ${item.level}${item.corrupted ? '\nCorrupted. The plan makes it before that.' : ''}`, rows: withSocket(pastedRows(item, data, craft, ...his), craft && isSocketed(item)) });
 
 /** The tiers he'll take of each affix, and the item level of his base, for the lines of what he pasted. */
 function askedOn({ given, level = given.level, ...craft }, data) {
@@ -83,7 +86,7 @@ function craftShown({ base, baseDay, baseLevel, budget, needs, ...craft }, marke
   const [paid, most] = [base, budget].map(amountOf);
   const white = item && whiteShown(craft, market, data);
   const isOther = white && baseLevel !== undefined && baseLevel !== white.level; // a base of another level has another price
-  return { settings, base: paid.n, baseIn: paid.unit, baseAge: base && (isOther ? { old: true, says: `You gave that for item level ${baseLevel}.` } : ageOf(baseDay)), budget: most.n, budgetIn: most.unit, error, asks, needs: needs && needs !== 'base' ? [needs] : [], white, lower: item && allLower(craft, data), item: item && { ...itemShown(item, data, undefined, settings.how === 'exact' ? 'all' : locks, any, askedOn(craft, data)), name: item.baseName } };
+  return { settings, base: paid.n, baseIn: paid.unit, baseAge: base && (isOther ? { old: true, says: `You gave that for item level ${baseLevel}.` } : ageOf(baseDay)), budget: most.n, budgetIn: most.unit, error, asks, needs: needs && needs !== 'base' ? [needs] : [], white, hasSocket: Boolean(item) && socketsOn(data.bases.get(item.baseId)) > 0, lower: item && allLower(craft, data), item: item && { ...itemShown(item, data, undefined, settings.how === 'exact' ? 'all' : locks, any, askedOn(craft, data)), name: item.baseName } };
 }
 
 function versionsShown({ solved, move, market, craft }, { crafts, kept: its, alike, data, farOf }) {
@@ -115,7 +118,7 @@ function moveShown({ job: by, list, whole, card, cards, known, rolled, swap, spe
   const stages = isOn && !isSingle(card) ? stagesShown({ ...more, job: by, card, cards }, missingFrom({ rows: [] }, craft, data).length, card.mixed || card.first ? undefined : now) : undefined;
   return {
     look, stages, toGo: isOn ? { ...inDiv(card.toGo), takes: card.secondsToGo === undefined ? undefined : howLong(card.secondsToGo), at: TIME_NAMES[timeOf(job)] } : undefined, mixed: Boolean(card?.mixed), single: Boolean(card && isSingle(card)),
-    name: job.target.name, outdated: isOutdated(by), number: cards, rarity: card?.item.rarity, rows: card && (turned && finished ? finishedRows(craft, data) : heldRows({ item: card.item, craft, data, known, finished, rolled, all: !finished })), waiting: Boolean(card?.waiting), card: now, finished, error, asks, since: solved?.stop && solved.since, far: farOf(solved), anew: solved?.anew, level: solved?.stop && solved.job.target.level !== job.target.level ? solved.job.target.level : undefined, old: isOld(facts, market),
+    name: job.target.name, outdated: isOutdated(by), number: cards, rarity: card?.item.rarity, rows: card && withSocket(turned && finished ? finishedRows(craft, data) : heldRows({ item: card.item, craft, data, known, finished, rolled, all: !finished }), card.item.socketed), waiting: Boolean(card?.waiting), card: now, finished, error, asks, since: solved?.stop && solved.since, far: farOf(solved), anew: solved?.anew, level: solved?.stop && solved.job.target.level !== job.target.level ? solved.job.target.level : undefined, old: isOld(facts, market),
     spent: inDiv(spent.div * facts.div), spentDiv: spent.div, atLeast: spent.atLeast, ...saleShown({ sold, soldAs }), profit: finished && sold !== undefined ? { ...inDiv((sold - spent.div) * facts.div), sign: sold < spent.div ? '−' : '+' } : undefined, allowed: Boolean(job.allowed), planned: Boolean(list), whole, back: !solved?.stop && sold === undefined && canGoBack({ ...more, job: by }),
     trail: trailView({ ...more, job: by, card, known, spent, sold, solved }),
   };

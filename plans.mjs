@@ -51,13 +51,13 @@ export const hisOwn = ({ settings, mine = settings }) => ({ settings: mine, mine
 /** That job as Quick does it: its plan and what it costs, without the guesses. */
 export const quickly = (job) => ({ ...job, settings: { ...job.settings, speed: 'quick' } });
 /** What he asked for with a craft he kept. */
-const givenOf = ({ target: { fracturedJunk, ...target }, given = target }) => given;
+const givenOf = ({ target: { fracturedJunk, astrid, ...target }, given = target }) => given;
 /**
  * The same as it was on Craft: the `item`, what he copied (`given`), and the `worst` tier he takes of each affix where that's another one. One from before the text was kept
  * is shown by what he wanted.
  */
 export function askedOf({ target, given = givenOf({ target }), text, choices = {} }, data) {
-  const { value } = text ? readAs(() => readTarget(text, data, choices)) : {};
+  const { value } = text ? readAs(() => readTarget(text, data, choices, given.want)) : {};
   const item = value ?? wantedItem(given, data);
   const lines = Map.groupBy(item.rows.filter((r) => r.want && !r.room), (r) => r.want);
   const copied = Object.fromEntries([...lines].filter(([name, its]) => its.length === 1 && typeof given.want[name] === 'number').map(([name, [r]]) => [name, r.tierDisplay]));

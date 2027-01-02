@@ -1,7 +1,7 @@
 // Other routes beside the cheapest: without junk fractured onto the item, and without a guess nobody has confirmed. Which ones a plan
 // has a reason for, whether one costs nothing and can be the plan, and what the answer says about the rest. craft.mjs solves them.
 import { weightOf } from './pace.mjs';
-import { stepsOf } from './read.mjs';
+import { ASTRIDS, socketsOn, stepsOf } from './read.mjs';
 import { APART } from './rules.mjs';
 
 export const LEANS = 0.05; // a currency or step matters from 5% of the cost
@@ -101,7 +101,8 @@ export function wayLines(solved, { say, first, share, odds, ways = waysOf(solved
 const CALLED = { bone: ['Desecration', 'Preserved Cranium'], desecration: ['Preserved Cranium'] };
 const SHORTEST = 3; // letters in part of a name: "e" is in 72 of them
 /** What isn't a currency, what a craft file says for it, and what an answer calls it. */
-const NOT_ITEMS = [[['junk', 'fractured junk'], { fracturedJunk: 'no' }, "fractured modifiers you didn't want"], ...Object.values(APART).map(({ call, field, without }) => [[call], { [field]: 'no' }, without])];
+const SOCKET = ['astrid', 'astrids', "astrid's", ASTRIDS.toLowerCase()];
+const NOT_ITEMS = [[['junk', 'fractured junk'], { fracturedJunk: 'no' }, "fractured modifiers you didn't want"], [SOCKET, { astrid: 'no' }, ASTRIDS], ...Object.values(APART).map(({ call, field, without }) => [[call], { [field]: 'no' }, without])];
 const GRADE = /^(Lesser|Greater|Perfect|Gnawed|Preserved|Ancient) /;
 const bare = (name) => name.toLowerCase().replace(/s$/, '');
 
@@ -123,6 +124,8 @@ export function leaveOut(given, words, { base, names, mechanics }) {
   const steps = stepsOf(base, names);
   const known = [...new Set([...names].filter(([l]) => !l.startsWith('rune:')).map(([, name]) => name))];
   const said = (word) => NOT_ITEMS.find(([called]) => called.includes(word.toLowerCase()))?.[1];
+  const socket = words.find((w) => SOCKET.includes(w.toLowerCase()));
+  if (socket && !socketsOn(base)) throw new Error(`--without "${socket}": ${base.id} have no rune socket, so there's nothing to leave out.`);
   const avoid = words.filter((w) => !said(w)).flatMap((word) => {
     const kinds = mechanics.filter((m) => (CALLED[bare(word)] ?? []).includes(m.name) || [m.name, ...m.words].some((w) => bare(w) === bare(word)));
     const exact = known.filter((name) => name.toLowerCase() === word.toLowerCase());

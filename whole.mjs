@@ -104,14 +104,14 @@ const RARITY = { normal: 'White', magic: 'Magic', rare: 'Rare' };
 const SIDES = ['prefix', 'suffix'];
 
 /** What he's holding in a column, `[rarity, the rest]`. It says what's dead where that's one side of a magic item, and what's open anywhere else. */
-export function heldIn({ rarity, closed, isMarked, desecrated, looks, dead }) {
+export function heldIn({ rarity, closed, isMarked, isSocketed, desecrated, looks, dead }) {
   if (rarity === 'normal') return [RARITY.normal, 'base'];
   if (isMarked) return [RARITY[rarity], "the lord's Mark on"]; // the bone is next, wherever there's room
   const some = (side, open) => looks.every((l) => l[side] === open);
   const [openOn, shutOn] = [true, false].map((open) => SIDES.filter((side) => some(side, open)));
   const isApart = !openOn.length && !shutOn.length; // two looks with nothing in common
   const room = looks.length >= 3 ? '' : isApart ? (looks.some((l) => l.prefix && l.suffix) ? 'both sides open or full' : 'one side open') : shutOn.length === 2 ? 'full' : rarity === 'magic' && shutOn.length === 1 && dead[shutOn[0]] ? `dead ${shutOn[0]}` : openOn.length === 2 ? 'both sides open' : openOn.length ? `open ${openOn[0]}` : `no open ${shutOn[0]}`;
-  return [RARITY[rarity], [closed && 'closed mark', desecrated && 'dead desecrated', room].filter(Boolean).join(', ')];
+  return [RARITY[rarity], [isSocketed && 'rune in', closed && 'closed mark', desecrated && 'dead desecrated', room].filter(Boolean).join(', ')];
 }
 
 /** An end of a row: what it says, how likely, and what it changes. */

@@ -6,12 +6,12 @@ import { cost, engineFile, readGiven, roomOn } from './craft.mjs';
 import { inTurn, liveFeeds, readFeeds } from './feeds.mjs';
 import { CHEAPEST, TIMES } from './pace.mjs';
 import { aboutOf, askedAgain, asOne, atTime, craftOf as craftKept, ended, figuresOf, finishedItem, fitting, hisOwn, isBegun, isClosed, isCostAsIn, isForWhite, isPlan, isUncounted, jobAt, nameOf, onlyOn, isPlanFor, otherBase, planIn, planned, quickly, rated, startedOf, timeOf, unless, unplanned, walksOf, withSells, worthOf } from './plans.mjs';
-import { heldItem, modNamed, readItem, readTarget, readWhite } from './read.mjs';
+import { heldItem, modNamed, readItem, readTarget, readWhite, socketsOn } from './read.mjs';
 import { isOutdated, squeeze, stamp } from './packed.mjs';
 import { bringBack, isSame, isSameItem, keepPart, keepSale, likest, partOf, putBack, remove, save, savedCrafts, saveOver, setAside } from './saves.mjs';
 import { Shelf } from './shelf.mjs';
 import { shownOf } from './shown.mjs';
-import { gameData, modLabel } from './solve.mjs';
+import { gameData, isSocketed, modLabel } from './solve.mjs';
 import { Followed, inClimb } from './progress.mjs';
 import { SOON, solvedFor, SPEEDS, URGENT } from './speeds.mjs';
 import { asGoodLink } from './trade.mjs';
@@ -25,6 +25,7 @@ import { lastCard, missingFrom, openingCard, pastedRows, rolledOn } from './view
 
 const WHITE = /^Rarity: Normal\s*$/im;
 const DEAD = ['ok', 'no'];
+const RUNE = ['use', 'keep']; // the rune socket: whether Astrid's Creativity may go in, or it stays free
 const AT_ONCE = ['see', 'stop']; // these never wait for a price
 const HOW = ['exact', 'close', 'value']; // 1:1, the most a budget makes, or the most for the money
 const VIEWS = ['craft', 'versions', 'move', 'materials', 'vaal', 'continue', 'market', 'saved'];
@@ -42,7 +43,7 @@ export class Desk {
   #shelf; #far; #trends;
   #vaal = new VaalPage({ data: this.#data, league: () => this.#state.market?.league, changed: () => this.changed() });
   #whole = new Whole({ move: () => this.#state.move, put: (part) => this.#in('move', part), turnTo: (at, how) => this.#turnTo(at, how) });
-  #state = { view: 'craft', craft: { choices: {}, locks: [], any: [], settings: { how: 'exact', speed: 'normal', dead: 'ok' }, prices: {} }, resume: { choices: {} }, deleted: [] };
+  #state = { view: 'craft', craft: { choices: {}, locks: [], any: [], settings: { how: 'exact', speed: 'normal', dead: 'ok', rune: 'use' }, prices: {} }, resume: { choices: {} }, deleted: [] };
 
   constructor({ time = CHEAPEST, feeds = liveFeeds(), costing = cost, changed = () => {}, going = () => {}, log = console.error, market, planner = () => ({}) } = {}) { Object.assign(this, { feeds, costing, changed, log, planner }); this.#far = new Followed((place, percent) => going(place === 'solved' ? 'versions' : place, percent)); this.#shelf = new Shelf(log); this.#trends = new Trends({ data: this.#data, items: engineFile('base_items.json').items, log, changed: () => this.changed(), ...market }); this.#state = { ...this.#state, craft: { ...this.#state.craft, settings: { ...this.#state.craft.settings, time } } }; stamp(); }
 
@@ -95,7 +96,7 @@ export class Desk {
     sellsFor: (desk, { id, div }) => { desk.#trends.sells(desk.#saved(id), div, desk.#state.market); },
     read: (desk, { text }) => desk.#read(text, {}),
     choose: (desk, { place, ...what }) => desk.#choose(oneOf(place, ['craft', 'move', 'resume', 'vaal'], 'place'), what),
-    settings: (desk, { how, speed, dead, time }) => { const { settings, mine } = desk.#state.craft; const now = { how: oneOf(how ?? settings.how, HOW, 'way to ask'), speed: oneOf(speed ?? settings.speed, SPEEDS, 'speed'), dead: oneOf(dead ?? settings.dead, DEAD, 'setting'), time: oneOf(time ?? settings.time, TIMES, 'time setting') }; desk.#in('craft', { settings: now, mine: mine && { ...mine, ...(how && { how }), ...(speed && { speed }), ...(dead && { dead }), ...(time && { time }) } }); },
+    settings: (desk, { how, speed, dead, rune, time }) => { const { settings, mine } = desk.#state.craft; const now = { how: oneOf(how ?? settings.how, HOW, 'way to ask'), speed: oneOf(speed ?? settings.speed, SPEEDS, 'speed'), dead: oneOf(dead ?? settings.dead, DEAD, 'setting'), rune: oneOf(rune ?? settings.rune ?? RUNE[0], RUNE, 'setting'), time: oneOf(time ?? settings.time, TIMES, 'time setting') }; desk.#in('craft', { settings: now, mine: mine && { ...mine, ...(how && { how }), ...(speed && { speed }), ...(dead && { dead }), ...(rune && { rune }), ...(time && { time }) } }); },
     lock: (desk, { name }) => { const { given, locks, any } = desk.#state.craft; oneOf(name, Object.keys(given?.want ?? {}).filter((n) => !any.includes(n)), 'affix'); desk.#in('craft', { locks: locks.includes(name) ? locks.filter((n) => n !== name) : [...locks, name] }); },
     any: (desk, { name }) => desk.#leaveOpen(name),
     tier: (desk, { name, tier }) => desk.#ask((craft, modOf) => withTier(craft, oneOf(name, Object.keys(craft.given.want), 'affix'), tier, modOf)),
@@ -105,6 +106,7 @@ export class Desk {
     sells: (desk, { of, div }) => desk.#sells(of, div),
     halfway: (desk, { base }) => desk.#halfway(base),
     reprice: (desk, { prices }) => { const { asked } = desk.#state.solved?.job ?? {}; if (!asked) throw new Error('There is no plan to change a price of yet.'); return desk.#solveOver(prices); },
+    keepSocket: (desk) => { if (!desk.#state.solved?.facts?.socket) throw new Error("This plan doesn't use the rune socket."); const { settings, mine = settings } = desk.#state.craft; desk.#in('craft', { mine }); return desk.#solveOver({}, { rune: 'keep' }); }, // for this item, and his own setting comes back with the next
     version: (desk, { key }) => desk.#version(key),
     time: (desk, { time }) => desk.#time(oneOf(time, TIMES, 'time setting')),
     stop: (desk) => desk.#stop(),
@@ -176,7 +178,11 @@ export class Desk {
   #runeOf = (mod) => this.#state.names?.get(`rune:${mod.rune}`);
   /** What he pasted at the tiers and the item level he asks for, without the affixes that may be anything, and that with his settings: what's to be made. */
   #wanted(craft = this.#state.craft) { const { given, any } = craft; return given && withAny(askedFor(craft, this.#modsIn(given)), any, this.#modIn(given), this.#runeOf); }
-  #target(craft = this.#state.craft) { const wanted = this.#wanted(craft); return wanted && { ...wanted, ...(craft.settings.dead === 'no' && { fracturedJunk: 'no' }) }; }
+  #target(craft = this.#state.craft) {
+    const wanted = this.#wanted(craft);
+    const { dead, rune } = craft.settings;
+    return wanted && { ...wanted, ...(dead === 'no' && { fracturedJunk: 'no' }), ...(rune === 'keep' && socketsOn(this.#data.bases.get(wanted.base)) && { astrid: 'no' }) };
+  }
 
   /** Stops the solve on the page he's looking at. The versions there are so far stay, and otherwise it's what was there: the plan before this one too, with the prices that was made with. */
   #stop() {
@@ -218,10 +224,10 @@ export class Desk {
     else this.#keepUp();
   }
 
-  /** The plan on Versions again, asked the way it was, whatever Craft says by now, and on the version and the time setting he clicked. */
-  #solveOver(prices, time = undefined) {
+  /** The plan on Versions again, asked the way it was but for `changed` settings, whatever Craft says by now, and on the version and the time setting he clicked. */
+  #solveOver(prices, { time, ...changed } = {}) {
     const { job: { asked } = {}, climb } = this.#state.solved ?? {};
-    if (asked) this.#in('craft', { ...asked, own: asked.level, raised: [], any: (asked.any ?? []).filter((name) => name in asked.given.want) }); // a lesser version of it is an item of its own
+    if (asked) this.#in('craft', { ...asked, settings: { ...(asked.settings ?? this.#state.craft.settings), ...changed }, own: asked.level, raised: [], any: (asked.any ?? []).filter((name) => name in asked.given.want) }); // a lesser version of it is an item of its own
     const { budget } = this.#state.craft;
     return this.#solve(undefined, prices, budget, climb?.chosen, time ?? (climb?.pace?.clicked ? climb.pace.time : undefined));
   }
@@ -333,7 +339,7 @@ export class Desk {
     if (solved.stop && !solved.weighing) return; // versions are still coming in, and there are no such tabs until then
     const pace = { time, clicked: true };
     if (time === (solved.weighing === 'time' ? solved.timing : timeOf(solved.job))) { if (solved.climb) this.#climbed({ pace }); return; } // it goes on with what it's at
-    if (!solved.feeds && !solved.climb) { await this.#solveOver({}, time); return; }
+    if (!solved.feeds && !solved.climb) { await this.#solveOver({}, { time }); return; }
     this.#leave();
     await this.#toPace(pace);
     this.#keepUp();
@@ -403,15 +409,16 @@ export class Desk {
   /**
    * Puts the card for this item on the desk. `known` are the lines he pasted and `rolled` those of them that count, which stay until they're lost. `swap` is
    * what to use where the game would refuse the plan's move on it. A white base that needs a rune gets that first, unless it's `socketed`. `paste` is that
-   * item as he pasted it, for the Vaal Orb page once it's finished.
+   * item as he pasted it, for the Vaal Orb page once it's finished. `runeIn` says that had Astrid's Creativity in it, because to the plan every finished one is the same.
    */
-  async #turnTo(at, { known, rolled = this.#state.move.rolled ?? {}, swap, item, socketed, paste } = {}) {
+  async #turnTo(at, { known, rolled = this.#state.move.rolled ?? {}, swap, item, socketed, paste, runeIn } = {}) {
     const { job } = this.#state.move;
     this.#in('move', { turning: true }); // so that a second click doesn't count the same move twice
     const { facts, walk } = job;
     const isGone = () => this.#state.move?.job !== job; // he's moved on
-    const card = walk ? await unless(isGone, walk.card(at)) : { finished: true, item };
+    const met = walk ? await unless(isGone, walk.card(at)) : { finished: true, item };
     if (isGone()) return;
+    const card = met?.finished && runeIn ? { ...met, item: { ...met.item, socketed: true } } : met;
     if (!card) { this.#in('move', { card: { item: this.#state.move.card.item, waiting: true }, turning: false }); this.#keep(); return; } // a plan made again that doesn't know the item: only a paste can say
     const last = card.finished && facts.last && !this.#state.move.turned;
     const still = Object.fromEntries(Object.entries(rolled).filter(([text]) => card.item?.have.some((h) => h.text === text)));
@@ -434,7 +441,7 @@ export class Desk {
     if (card.last || picked.vague) this.#in('move', { cards: move.cards + 1 }); // the others get theirs with the next card
     if (card.last) { this.#in('move', { turned: true, known: undefined, paste: undefined, card: { finished: true, item: card.item } }); this.#finish(); return; }
     if (picked.vague) { this.#in('move', { card: { item: picked.item, waiting: true }, known: undefined, swap: undefined, error: undefined, asks: undefined }); this.#keep(); return; } // only a paste can say what comes next
-    await this.#turnTo(picked.at, { socketed: card.first });
+    await this.#turnTo(picked.at, { socketed: card.first, runeIn: card.item.socketed });
   }
 
   #back(number) {
@@ -456,7 +463,7 @@ export class Desk {
     if (isGone()) return;
     if ((marked?.(step) ?? step).gone) { this.#in('move', { steps: this.#state.move.steps.map(marked ?? ((s) => s)) }); return; }
     this.#in('move', wentTo(this.#state.move, to, false));
-    await this.#turnTo(placeOf(was), { known: was.known, rolled: was.rolled, swap: was.swap, socketed: !was.card.first, paste: was.paste });
+    await this.#turnTo(placeOf(was), { known: was.known, rolled: was.rolled, swap: was.swap, socketed: !was.card.first, paste: was.paste, runeIn: was.card.item.socketed });
   }
   /** Looks which of the steps by another plan this one has a place for, one look at a time however fast he clicks on. */
   async #fit() {
@@ -538,7 +545,7 @@ export class Desk {
   /** What an item of that level should have of his saved craft: all he wants, or the best of it that can land there. */
   #wantedAt(level) { const { target } = this.#saved(this.#state.move.id); return loweredTo(target, level, this.#modsIn(target))?.want ?? target.want; }
   /** The lines of an item he pasted by what that plan wants, and which of them count. */
-  #hisOn(item, { facts: { craft } }, paste) { return { known: pastedRows(item, this.#data, craft), rolled: rolledOn(item, craft, this.#data), paste }; }
+  #hisOn(item, { facts: { craft } }, paste) { return { known: pastedRows(item, this.#data, craft), rolled: rolledOn(item, craft, this.#data), paste, runeIn: isSocketed(item) }; }
   /** That target for an item of this level. Where a tier he wants can't land on it that's for him to say: `asks` has what can, and once he's said a `lower` one will do it's the target. */
   #suited(target, { level }, { lower }) {
     const less = loweredTo(target, level, this.#modsIn(target));
@@ -837,7 +844,7 @@ export class Desk {
     this.#only(target);
     this.#set({ view: 'move', undo: undefined, move: { ...steps, job: solved, list: solved.facts.solved.plan.finished ? undefined : solved, whole: isWhite, id: target, spent: { div: goesOn ? kept.spent.div : startCost / div, atLeast: Boolean(!isWhite || goesOn) } } });
     this.#keep();
-    await this.#turnTo(other && [[other.at, 1]], isWhite ? {} : { swap: other ? undefined : solved.facts.solved.plan.now?.instead, known: pastedRows(item, this.#data, craft), rolled: rolledOn(item, craft, this.#data), item: finishedItem(solved.facts, this.#data), paste: { text, choices } });
+    await this.#turnTo(other && [[other.at, 1]], isWhite ? {} : { swap: other ? undefined : solved.facts.solved.plan.now?.instead, known: pastedRows(item, this.#data, craft), rolled: rolledOn(item, craft, this.#data), item: finishedItem(solved.facts, this.#data), paste: { text, choices }, runeIn: isSocketed(item) });
   }
 
   /**

@@ -1,5 +1,5 @@
 diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
-index 45406e32..3a4ecee9 100644
+index 45406e3..3a4ecee 100644
 --- a/packages/optimizer/src/cost.ts
 +++ b/packages/optimizer/src/cost.ts
 @@ -58,6 +58,8 @@ export const RULES = {
@@ -12,7 +12,7 @@ index 45406e32..3a4ecee9 100644
     * Potent Liquid Contempt (markovContempt.ts). Absent, it is never used. `gives`: its two modifiers, by the side each makes room on.
     * `prefixRoom`: how often it's the one for prefixes. `anyOthers`: whether the finished jewel may hold modifiers nobody asked for.
 diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
-index 15eccb7f..116dfe11 100644
+index 15eccb7..116dfe1 100644
 --- a/packages/optimizer/src/markovActions.ts
 +++ b/packages/optimizer/src/markovActions.ts
 @@ -526,6 +526,12 @@ export function createActionSpace(params: ActionSpaceParams): {
@@ -77,7 +77,7 @@ index 15eccb7f..116dfe11 100644
    };
    const desecrateOutcomes = (s: McState, constrainTo?: 'prefix' | 'suffix', floor = 0, boss?: DesecrationBossOmen): BoneDraw | undefined =>
 diff --git a/packages/optimizer/src/markovFromItem.ts b/packages/optimizer/src/markovFromItem.ts
-index 2dc1ced8..ea16b7b1 100644
+index 2dc1ced..ea16b7b 100644
 --- a/packages/optimizer/src/markovFromItem.ts
 +++ b/packages/optimizer/src/markovFromItem.ts
 @@ -437,14 +437,15 @@ export function boneRole(
@@ -101,7 +101,7 @@ index 2dc1ced8..ea16b7b1 100644
  }
  
 diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
-index 75802428..8434bd37 100644
+index f493b11..c6b5361 100644
 --- a/src/lib/engineMap.ts
 +++ b/src/lib/engineMap.ts
 @@ -19,7 +19,7 @@ import { REROLL_NOTE } from './stepWords.ts';
@@ -160,9 +160,9 @@ index 75802428..8434bd37 100644
 -    ...(nd.action ? { action: actionLabel(data, nd.action) + replaceNote(nd, after) } : {}),
 +    ...(nd.action ? { action: actionLabel(data, nd.action) + replaceNote(data, nd, after, locate) } : {}),
      ...(nd.actionCost !== undefined ? { actionCost: nd.actionCost } : {}),
-     ...(nd.second ? { second: { action: actionLabel(data, nd.second.action), more: nd.second.more, ...('target' in nd.second.action ? { adds: label([nd.second.action.target]) } : {}) } } : {}),
      ...(nd.action?.currency === 'desecrate' ? { keepsOne: true as const } : {}),
-@@ -807,7 +822,7 @@ export function mapMarkov(
+     ...(nd.action?.currency === 'essence' || nd.action?.currency === 'perfect-essence' ? { named: true as const } : {}),
+@@ -806,7 +821,7 @@ export function mapMarkov(
      assumedOdds: poolAssumed || desecrateAssumed || catalysed,
      ...(assumedFrom ? { assumedFrom } : {}),
      ...(catalysed ? { catalysed: true as const } : {}), ...(playsMark(moves) ? { marked: true as const } : {}),
@@ -171,7 +171,7 @@ index 75802428..8434bd37 100644
      edges: res.edges.map((e) => mapEdge(data, e)),
      ...(res.bareCost !== undefined ? { bareCost: res.bareCost } : {}),
      // Same labels the graph's boxes use, so a merged same-family position reads "Fire or Cold" in
-@@ -859,7 +874,7 @@ export function mapReplay(data: PatchData, r: ReplayResult): NonNullable<EngineM
+@@ -858,7 +873,7 @@ export function mapReplay(data: PatchData, r: ReplayResult): NonNullable<EngineM
  export function tableNode(data: PatchData, table: RouteTable, i: number, targets: readonly TargetInput[] = []): EnginePolicyNode {
    const step = stepFrom(table, i);
    const node = step.nodes[0]!;
@@ -180,7 +180,7 @@ index 75802428..8434bd37 100644
  }
  
  /**
-@@ -898,7 +913,7 @@ export function mapRoute(
+@@ -897,7 +912,7 @@ export function mapRoute(
       * disagree with. A position the craft's drawn subset happens not to contain simply arrives with no
       * tier, which is the same honest gap as a caller who passed no targets.
       */

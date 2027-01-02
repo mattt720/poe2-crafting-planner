@@ -15,7 +15,7 @@ import { jewels } from './jewels.mjs';
 const ROOT = join(import.meta.dirname, '..');
 const OUT = join(ROOT, 'engine');
 const KEPT = ['LICENSE', 'package.json', 'tsconfig.json', 'packages', 'src/lib', 'data/shipped-patch.json', 'data/former-base-names.json', 'data/patches/1.0.0', 'data/found', 'data/trade', 'tools/refresh'];
-const PATCHES = ['floors', 'plays', 'rules', 'omens', 'bloodvial', 'jewels', 'flux', 'ferocity', 'contempt', 'breach', 'crafted', 'hybrids', 'marks', 'wait', 'settled', 'second', 'stack', 'bone', 'rivals', 'own', 'abyss']; // in this order: each is made on top of the one before
+const PATCHES = ['floors', 'plays', 'rules', 'omens', 'bloodvial', 'jewels', 'flux', 'ferocity', 'contempt', 'breach', 'crafted', 'hybrids', 'marks', 'wait', 'settled', 'second', 'stack', 'bone', 'rivals', 'own', 'abyss', 'rune']; // in this order: each is made on top of the one before
 // Windows' own tar: Git Bash's reads "C:" as a remote host.
 const TAR = process.platform === 'win32' ? join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 28 });

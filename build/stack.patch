@@ -1,5 +1,5 @@
 diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
-index bafaedeb..45406e32 100644
+index bafaede..45406e3 100644
 --- a/packages/optimizer/src/cost.ts
 +++ b/packages/optimizer/src/cost.ts
 @@ -42,6 +42,12 @@ export const RULES = {
@@ -50,7 +50,7 @@ index bafaedeb..45406e32 100644
        const ids: string[] = [];
        if (step.boss === 'blackblooded') ids.push('OmenoftheBlackblooded');
 diff --git a/packages/optimizer/src/markovActionTypes.ts b/packages/optimizer/src/markovActionTypes.ts
-index 1f41ef6c..aea5d969 100644
+index 1f41ef6..aea5d96 100644
 --- a/packages/optimizer/src/markovActionTypes.ts
 +++ b/packages/optimizer/src/markovActionTypes.ts
 @@ -18,8 +18,8 @@ export type ExaltStrength = 'base' | 'greater' | 'perfect';
@@ -76,7 +76,7 @@ index 1f41ef6c..aea5d969 100644
        // Light names its target outright, so it is never combined with a side omen (see McAction).
        const omen = action.light ? 'light' : asOmen(action.side);
 diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
-index 8b138b25..15eccb7f 100644
+index 8b138b2..15eccb7 100644
 --- a/packages/optimizer/src/markovActions.ts
 +++ b/packages/optimizer/src/markovActions.ts
 @@ -479,11 +479,11 @@ export function createActionSpace(params: ActionSpaceParams): {
@@ -128,7 +128,7 @@ index 8b138b25..15eccb7f 100644
      // The Exalted Orb's ladder of minimum levels is the Chaos Orb's too, as Whittling reads it. An omen only where both sides have
      // something to lose: elsewhere it changes nothing, and working that out costs as much as a real move.
 diff --git a/packages/optimizer/src/markovCatalyst.ts b/packages/optimizer/src/markovCatalyst.ts
-index a4c0d7fa..281ea697 100644
+index a4c0d7f..281ea69 100644
 --- a/packages/optimizer/src/markovCatalyst.ts
 +++ b/packages/optimizer/src/markovCatalyst.ts
 @@ -6,7 +6,8 @@
@@ -142,7 +142,7 @@ index a4c0d7fa..281ea697 100644
  import type { Mod, PatchData } from '../../engine/src/types.ts';
  import { modTierWeight, poolTotalWeight, resolveMod } from '../../engine/src/pool.ts';
 diff --git a/packages/optimizer/src/markovOwn.ts b/packages/optimizer/src/markovOwn.ts
-index 12c039fa..edf846c6 100644
+index 12c039f..edf846c 100644
 --- a/packages/optimizer/src/markovOwn.ts
 +++ b/packages/optimizer/src/markovOwn.ts
 @@ -17,6 +17,7 @@ import type { ActionDef } from './markovActions.ts';
@@ -164,7 +164,7 @@ index 12c039fa..edf846c6 100644
      }
      if (act.currency === 'annul') {
 diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
-index 7d1c6dd3..c14b99d1 100644
+index 7d1c6dd..c14b99d 100644
 --- a/packages/optimizer/src/markovReplay.ts
 +++ b/packages/optimizer/src/markovReplay.ts
 @@ -489,8 +489,10 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
@@ -181,7 +181,7 @@ index 7d1c6dd3..c14b99d1 100644
        case 'alchemy': {
          // The item's own mods go, then four are rolled one after the other (`alchemyOutcomes`).
 diff --git a/packages/optimizer/src/markovWhittled.ts b/packages/optimizer/src/markovWhittled.ts
-index 0ed87813..b5572d6b 100644
+index 0ed8781..b5572d6 100644
 --- a/packages/optimizer/src/markovWhittled.ts
 +++ b/packages/optimizer/src/markovWhittled.ts
 @@ -17,7 +17,7 @@ import type { ItemState } from '../../engine/src/types.ts';
@@ -203,7 +203,7 @@ index 0ed87813..b5572d6b 100644
        }
        case 'alchemy': {
 diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
-index af647eeb..75802428 100644
+index 79c3d83..f493b11 100644
 --- a/src/lib/engineMap.ts
 +++ b/src/lib/engineMap.ts
 @@ -467,7 +467,8 @@ export function actionLabel(data: PatchData, action: McAction): string {
@@ -216,7 +216,7 @@ index af647eeb..75802428 100644
    }
    if (action.currency === 'annul') {
      if (action.light) return 'Annul (Omen of Light)';
-@@ -749,7 +750,7 @@ const assumedFromOf = (pool: boolean, desecrate: boolean): Exclude<AssumedFrom,
+@@ -748,7 +749,7 @@ const assumedFromOf = (pool: boolean, desecrate: boolean): Exclude<AssumedFrom,
  
  /** Whether a plan plays a catalysed Exalt, whose boost is an estimate (`CATALYST_TIMES`). */
  const playsCatalyst = (actions: Iterable<McAction>): boolean =>

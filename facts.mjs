@@ -42,14 +42,23 @@ function pickRows(all, total, elsewhere, holding, key) {
 /** The dearest few currencies of the plan, as its name. */
 function routeOf({ rows, cost: total }) {
   const byOrb = new Map();
-  for (const r of rows) { const orb = short(r.action).split(/ with |, /)[0]; byOrb.set(orb, (byOrb.get(orb) ?? 0) + r.cost); }
+  for (const r of rows) { const orb = short(r.action).replace(/^Socket /, '').split(/ with |, /)[0]; byOrb.set(orb, (byOrb.get(orb) ?? 0) + r.cost); }
   return [...byOrb].sort((a, b) => b[1] - a[1]).filter(([, c], i) => i === 0 || c > total * 0.1).slice(0, 3).map(([orb]) => orb);
 }
 
 /** What another solve of this craft comes to: `cost` in exalts with its `bound`, or `why` there is none. */
 export function costOf({ first, last, goesFor }, r) {
   if (r.failed) return { why: r.noRoute ? 'no-route' : r.noRoom ? 'no-room' : r.tooBig ? 'too-big' : r.ranOut && !r.broke ? 'too-slow' : 'failed' };
-  return { cost: r.cost + first, bound: last?.strict || goesFor.length || r.omenUntried ? 'upper' : r.bound };
+  return { cost: r.cost + first, bound: last?.strict || goesFor.length || r.omenUntried || r.astrids?.untried ? 'upper' : r.bound };
+}
+
+/**
+ * What Astrid's Creativity does for this plan, if it uses one: on what `share` of finished items it is, so that socket is gone, and what going without comes to (`free`),
+ * in exalts like the total. That's not there where he holds an item, or nothing else makes it, and it's `rough` where time counts: solved by itself an hour is worth something else to it. Nothing at all once it's in the one he holds. `both` are the two affixes that can't be had without, and `anyway` that he wanted the socket kept.
+ */
+function socketOf({ bothCrafted: both, craft, solved: { plan } }, first) {
+  if (!plan.astrids?.used) return undefined;
+  return { share: plan.socketed, rough: plan.weight !== undefined, free: plan.astrids.other === undefined ? undefined : plan.astrids.other + first, ...(both && { both, anyway: craft.astrids?.anyway }) };
 }
 
 /** The averages and the 80% costs, everything in exalts and with what a base costs in them. */
@@ -139,7 +148,7 @@ export function factsOf(given) {
   const ways = waysOf(solved, first);
   const isDear = (rule) => ways.dear.some((w) => w.rule && w.id === rule.id);
   return {
-    ...about, ...costs, uses, waysOn: waysFrom(about, costs), route: routeOf(plan), bound: costOf({ ...about, first }, plan).bound, takes: takesIn(plan, holding), beside: cheapest && nextTo(plan, cheapest),
+    ...about, ...costs, uses, socket: socketOf(about, first), waysOn: waysFrom(about, costs), route: routeOf(plan), bound: costOf({ ...about, first }, plan).bound, takes: takesIn(plan, holding), beside: cheapest && nextTo(plan, cheapest),
     before: costsBefore?.(uses, plan.overs.times + (holding ? 0 : 1)), vialSwings: vialDecides && !(markRarer.failed && markRarer.ranOut), breach, untried, worth, materials: materialsOf(about, plan, uses),
     swap: trade.swap && plan.assumes.flux && swapped > worth / 2 ? { ...trade.swap, under: swapped } : undefined, // not when a Flux is all that's left to do
     ways, ...pickRows(plan.rows, plan.cost, plan.overs.cost, holding && plan.now, craft.contempt ? (action) => action === craft.picks : isMarkMove),
@@ -147,7 +156,7 @@ export function factsOf(given) {
     ...doubtsOf(given, { first, uses, vialDecides, untried }),
     unproven: rules.filter((r) => r.status.startsWith('recheck') && (!r.engine.includes('marksFree = off') && (fracturedFirst && r.engine.includes('breachOnFractured') ? breach : leansOn(r, plan)))).sort((a, b) => isDear(b) - isDear(a)), // the one there's no cheap way round goes first
     shaky: missing.changed.filter((m) => leansOn({ trigger: m.items }, plan)).map((m) => m.name),
-    dearest: [...plan.rows].sort((a, b) => b.cost - a.cost)[0],
+    dearest: plan.rows.toSorted((a, b) => b.cost - a.cost).find((r, _, all) => !r.action.startsWith('Socket ') || all.length === 1),
     biggest: starts > uses[0].share * plan.cost ? { start: true, cost: starts } : { name: uses[0].name, cost: uses[0].share * plan.cost },
     yours: his.length ? { names: his, days: Math.floor((now - Date.parse(asOf)) / DAY) } : undefined,
   };

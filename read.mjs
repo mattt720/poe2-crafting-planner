@@ -10,10 +10,15 @@ import { isJewel, isLordsMark, modLabel, placesOf, vialsFor } from './solve.mjs'
 const LOCKS = ['forgemark', 'forgemark_greater', 'forgemark_perfect', 'fracture']; // the engine's steps that fracture a modifier
 const NOT_NAMED = ['OmenofSinistralCrystallisation', 'OmenofDextralCrystallisation']; // their text names alloys and essences, not the emotions that do the same to a jewel
 const CONTEMPT = 'Potent Liquid Contempt';
+/** The rune that lets an item hold a second crafted modifier. The plan says when it goes in, so it's never among the `runes` a base starts with. */
+export const ASTRIDS = "Astrid's Creativity";
+/** What has no rune socket, and what can have two: body armour and two-handed weapons. The rest of armour and weapons have one. None of our data says, so that's from poe2wiki.net's "Augment socket" (1 January 2027), and two guides agree. */
+const [NO_SOCKET, TWO_SOCKETS] = [/^(Rings|Amulets|Belts|Quivers|Jewels|Tablets)$/, /^(Body_Armours|Bows|Crossbows|Quarterstaves|Staves|Talismans|TwoHand_\w+)$/];
+export const socketsOn = ({ category }) => (NO_SOCKET.test(category) ? 0 : TWO_SOCKETS.test(category) ? 2 : 1);
 const title = (word) => word[0].toUpperCase() + word.slice(1);
 const CLOSED_MARK = "If that's a closed Forgemark, I can't work from an item with one on yet, because nobody has shown me how one reads. Send the whole paste to Claude.";
 const NOT_BASIC = "I can't price a Time-Lost or Timeless jewel. I only do the four basic ones: Ruby, Emerald, Sapphire and Diamond.";
-const FIELDS = ['name', 'base', 'level', 'want', 'others', 'runes', 'avoid', 'time', 'fracturedJunk', ...Object.values(APART).map((a) => a.field), 'then', 'myPrices'];
+const FIELDS = ['name', 'base', 'level', 'want', 'others', 'runes', 'avoid', 'time', 'fracturedJunk', 'astrid', ...Object.values(APART).map((a) => a.field), 'then', 'myPrices'];
 
 /** Whether a modifier's header has no line of its own: the game's data gives a closed Forgemark no text, so it could read like that. */
 const emptyHeader = (text) => { const lines = text.trimEnd().split(/\r?\n/).map((l) => l.trim()); return lines.some((l, i) => /^\{ .*Modifier\b.*\}$/.test(l) && /^($|\{|-{4,})/.test(lines[i + 1] ?? '')); };
@@ -103,8 +108,21 @@ export function readItem(pasted, data, choices = {}) {
 }
 
 const CORRUPTED = /^(Twice )?Corrupted[ \t]*$/gm;
-/** The item he's aiming for. That one may be `corrupted`, because the plan makes it before that. One he holds may not. */
-export function readTarget(pasted, data, choices) { const item = readItem(pasted.replace(CORRUPTED, ''), data, choices); return { ...item, corrupted: isCorrupted(pasted) }; }
+/**
+ * The item he's aiming for. That one may be `corrupted`, because the plan makes it before that. One he holds may not. What a Lesser to Greater Essence put on it is as good
+ * rolled at the same tier, so that's what it asks for, and the plan may still use the Essence. A craft kept from before that `asked` for the Essence's own goes on doing so.
+ */
+export function readTarget(pasted, data, choices, asked = {}) {
+  const item = readItem(pasted.replace(CORRUPTED, ''), data, choices);
+  return { ...item, rows: item.rows.map((r) => (r.want in asked ? r : { ...r, ...rolledLike(r, item.baseId, data) })), corrupted: isCorrupted(pasted) };
+}
+/** The modifier that rolls with the same numbers as this one from an Essence, and at which tier, if there is one. */
+function rolledLike(row, baseId, data) {
+  const { source, type } = data.mods.get(row.modId);
+  if (source !== 'essence') return undefined;
+  const [same] = data.bases.get(baseId).pools.normal[`${type}es`].map((modId) => ({ modId, tierDisplay: E.heldTierOf(data, [row], modId) })).filter((m) => m.tierDisplay !== undefined);
+  return same && { ...same, want: nameOf(same.modId) };
+}
 export const isCorrupted = (pasted) => pasted.search(CORRUPTED) >= 0;
 
 /** The white base in that text: `{ baseId, baseName, level, rows }`, with nothing on it. */
@@ -132,7 +150,7 @@ export function heldItem(item, craft) {
   return { baseId: item.baseId, level: item.level, rarity: item.rarity, prefixes, suffixes, runes: item.runes, room: item.rows.find((r) => r.room)?.room };
 }
 
-export const readBack = (item) => `${item.rarity} ${item.baseName}, item level ${item.level}, ${item.rows.length ? item.rows.map((r) => `${r.lines.join(' / ')} (T${r.tierDisplay}${r.fractured ? ', fractured' : ''}${r.desecrated ? ', desecrated' : ''}${r.crafted ? ', crafted' : ''})`).join(', ') : 'no modifiers'}`;
+export const readBack = (item) => `${item.rarity} ${item.baseName}, item level ${item.level}, ${item.runes?.includes(E.ASTRIDS) ? `${ASTRIDS} in its socket, ` : ''}${item.rows.length ? item.rows.map((r) => `${r.lines.join(' / ')} (T${r.tierDisplay}${r.fractured ? ', fractured' : ''}${r.desecrated ? ', desecrated' : ''}${r.crafted ? ', crafted' : ''})`).join(', ') : 'no modifiers'}`;
 
 /** What a pasted item asks for. What a Contempt put on it is how it holds the rest, and nothing to want by itself. */
 export const craftFromItem = (item, names) => ({
@@ -321,10 +339,33 @@ function notToKeep(mods, data) {
   if (mods.some((m) => data.mods.get(m.modId).family === 'EssenceAbyss')) throw new Error('Mark of the Abyssal Lord is only a step: the next bone replaces it. In a craft file, leave it out of "want".');
 }
 
+/**
+ * Whether the plan may socket `ASTRIDS`, as `{ needed, both, anyway }`: `needed` where he wants two crafted modifiers, from an Essence or an Alloy, `both` are
+ * those, and `anyway` is that he wanted the socket kept. Undefined where it stays out: he keeps the socket free, or there's none left for it. `taken` is how many his other runes fill.
+ */
+function astridsOf({ craft, base, ends, taken, off, data }) {
+  if (isJewel(base)) return undefined;
+  const isCrafted = (t) => /^(perfect_)?essence$/.test(data.mods.get(t.modId).source);
+  const crafted = placesOf(ends).filter((t) => (t.either ? ends.filter((x) => x.slot === t.slot) : [t]).every(isCrafted));
+  const isFree = socketsOn(base) > taken && !off.includes(ASTRIDS);
+  if (crafted.length < 2) return isFree && craft.astrid !== 'no' ? { needed: false } : undefined;
+  const names = crafted.map((t) => `"${nameOf(t.modId)}"`);
+  const all = `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are ${crafted.length > 2 ? 'all' : 'both'} crafted, from an Essence or an Alloy, and an item holds one crafted modifier`;
+  if (crafted.length > 2) throw new Error(`${all}, or two with ${ASTRIDS} socketed. Take one out.`);
+  if (!isFree) throw new Error(`${all}. Only ${ASTRIDS} makes room for a second, and ${off.includes(ASTRIDS) ? 'mechanics.txt says that isn\'t in the game now, or might not be' : taken ? 'your other runes fill the sockets' : `${base.id} have no rune socket`}. Take one out.`);
+  return { needed: true, both: crafted, anyway: craft.astrid === 'no' };
+}
+/** A craft file with that rune out of its "runes", where it used to be asked for, and of its "avoid", which says the same as `"astrid": "no"`. */
+const withoutAstrids = ({ runes, avoid, ...craft }) => {
+  const others = (all) => all.filter((name) => name !== ASTRIDS);
+  return { ...craft, ...(runes && { runes: others(runes) }), ...(avoid && { avoid: others(avoid) }), ...(avoid?.includes(ASTRIDS) && { astrid: 'no' }) };
+};
+
 /** The craft in the engine's terms. `off` is every currency that must never be used, `held` the modifiers of the item he holds. */
-export function readCraft(craft, data, names, off = [], held = []) {
-  const extra = Object.keys(craft).filter((k) => !FIELDS.includes(k));
+export function readCraft(said, data, names, off = [], held = []) {
+  const extra = Object.keys(said).filter((k) => !FIELDS.includes(k));
   if (extra.length) throw new Error(`I don't know "${extra[0]}" in a craft file. It takes: ${FIELDS.join(', ')}.`);
+  const craft = withoutAstrids(said);
   const base = data.bases.get(craft.base);
   if (/time-?lost|timeless/i.test(craft.base)) throw new Error(NOT_BASIC);
   const goesBy = (name) => [...data.bases.values()].find((b) => b.bases.includes(name))?.id;
@@ -333,6 +374,7 @@ export function readCraft(craft, data, names, off = [], held = []) {
   if (!Number.isInteger(craft.level) || craft.level < 1 || craft.level > 100) throw new Error(`"level" is the item level, 1 to 100. I got ${craft.level}.`);
   if (![undefined, 'anything', 'nothing'].includes(craft.others)) throw new Error('"others" is "anything" (what else is on the item doesn\'t matter) or "nothing".');
   if (![undefined, 'no'].includes(craft.fracturedJunk)) throw new Error('"fracturedJunk" is "no", for a finished item with no fractured modifier you didn\'t want. If you don\'t mind one, take it out.');
+  if (![undefined, 'no'].includes(craft.astrid)) throw new Error(`"astrid" is "no", to keep the rune socket free of ${ASTRIDS}. If you don't need the socket, take it out.`);
   if (![undefined, ...TIMES].includes(craft.time)) throw new Error(`"time" is ${TIMES.map((t) => `"${t}"`).join(', ')}. I got ${JSON.stringify(craft.time)}.`);
   for (const { field, without } of Object.values(APART)) if (![undefined, 'no'].includes(craft[field])) throw new Error(`"${field}" is "no", for no ${without}. If you don't mind that, take it out.`);
   const { targets, ends, last } = targetsOf(craft, data, names, held);
@@ -340,7 +382,7 @@ export function readCraft(craft, data, names, off = [], held = []) {
   notToKeep(targets, data);
   const room = E.limitsOf(base);
   const wanted = (side) => placesOf(ends).filter((t) => data.mods.get(t.modId).type === side).length;
-  if (isJewel(base) && craft.runes?.length) throw new Error('A jewel has no rune sockets. Take "runes" out.');
+  if (said.runes?.length && !socketsOn(base)) throw new Error(`${isJewel(base) ? 'A jewel has' : `${base.id} have`} no rune sockets. Take "runes" out.`);
   const given = ends.filter((t) => !t.either && data.mods.get(t.modId).source === 'perfect_essence').map((t) => `"${nameOf(t.modId)}"`);
   if (isJewel(base) && given.length > 1) throw new Error(`A jewel holds one crafted modifier, and ${given.join(' and ')} are both an emotion's. For one that also rolls, use its name without "Emotion_".`);
   const contempt = isJewel(base) ? contemptOf({ craft, base, given, wanted, off: [...off, ...(craft.avoid ?? [])], data }) : undefined;
@@ -353,10 +395,11 @@ export function readCraft(craft, data, names, off = [], held = []) {
   const runes = runesOf(craft, names, last);
   needsRune(targets, runes, data, names);
   oneOfAFamily(targets, data);
+  const astrids = astridsOf({ craft, base, ends, taken: runes.length + (last ? 1 : 0), off, data });
   if (gone) throw new Error(`This craft needs ${gone}, and mechanics.txt says that isn't in the game now, or might not be. If it is, change its "status" there.`);
   return {
     baseId: craft.base, level: craft.level, others: craft.others, noFracturedJunk: craft.fracturedJunk === 'no', apart: Object.values(APART).filter((a) => craft[a.field] === 'no').map((a) => a.off), targets, ends, last, vials, spare: { prefixes: free('prefix', room.prefixes), suffixes: free('suffix', room.suffixes) },
-    contempt, runes, excluded: [...excludedFor(craft, base, names, off), ...(last ? LOCKS : []), ...(isJewel(base) ? NOT_NAMED : [])],
+    contempt, runes, astrids, excluded: [...excludedFor(craft, base, names, off), ...(last ? LOCKS : []), ...(isJewel(base) ? NOT_NAMED : [])],
     ...picking(contempt, targets, data, names),
     emotions: targets.map((t) => emotionFor(data, t.modId)).filter(Boolean).map((id) => `essence:perfect:${id}`),
     essences: targets.flatMap((t) => [t.modId, emotionFor(data, t.modId)]).map((modId) => ({ modId, name: names.get(`essence:perfect:${modId}`) })).filter((e) => e.name),

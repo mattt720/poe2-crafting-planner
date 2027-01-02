@@ -1,0 +1,1641 @@
+diff --git a/packages/engine/src/runes.ts b/packages/engine/src/runes.ts
+index 8be0352..0336eec 100644
+--- a/packages/engine/src/runes.ts
++++ b/packages/engine/src/runes.ts
+@@ -58,8 +58,10 @@ const WEAPONS = [
+   'OneHand_Maces', 'TwoHand_Maces', 'OneHand_Swords', 'TwoHand_Swords', 'Daggers', 'Talismans',
+ ] as const;
+ 
++export const ASTRIDS = 'astrids-creativity';
++
+ export const RUNES: readonly Rune[] = [
+-  { id: 'astrids-creativity', name: 'Astrid’s Creativity', categories: [], effect: { kind: 'crafted', plus: 1 } },
++  { id: ASTRIDS, name: 'Astrid’s Creativity', categories: [], effect: { kind: 'crafted', plus: 1 } },
+   { id: 'serles-triumph', name: 'Serle’s Triumph', categories: [], effect: { kind: 'suffix', plus: 1 } },
+   { id: 'thruds-might', name: 'Thrud’s Might', categories: WEAPONS, effect: { kind: 'pool', tag: 'destruction' } },
+   { id: 'uhtreds-sidereus', name: 'Uhtred’s Sidereus', categories: ['Boots'], effect: { kind: 'pool', tag: 'chronomancy' } },
+diff --git a/packages/engine/src/types.ts b/packages/engine/src/types.ts
+index 4057e82..bbd0bc2 100644
+--- a/packages/engine/src/types.ts
++++ b/packages/engine/src/types.ts
+@@ -235,6 +235,8 @@ export interface ItemState {
+   readonly desecrated?: boolean;
+   /** Closed Forgemarks on each side. Each keeps a slot, which `base` leaves out of its limits (`withMark`). */
+   readonly marks?: { readonly prefix: number; readonly suffix: number };
++  /** Astrid's Creativity is in it. Read only by a plan that sockets it on the way (`MarkovOptions.lateRune`): elsewhere `base` says what it may hold. */
++  readonly runeIn?: true;
+ }
+ 
+ /**
+diff --git a/packages/optimizer/src/markovActionTypes.ts b/packages/optimizer/src/markovActionTypes.ts
+index aea5d96..132cb93 100644
+--- a/packages/optimizer/src/markovActionTypes.ts
++++ b/packages/optimizer/src/markovActionTypes.ts
+@@ -106,6 +106,8 @@ export type McAction =
+   // Scrap what you have and buy another base. NOT a currency — it carries its own cost because the
+   // price is a property of the craft (which base), not of the currency sheet. Offered only when the
+   // caller says starting over is actually possible; a specific Rare in your stash cannot be rebought.
++  // Astrid's Creativity goes into a socket (markovRune.ts). What it costs comes with the craft, like another base does.
++  | { readonly currency: 'socket'; readonly rune: string; readonly cost: number }
+   | { readonly currency: 'restart'; readonly cost: number };
+ 
+ /** What takes something loose off an item, whatever it is. */
+@@ -230,7 +232,7 @@ const CLOSED_MARK = 1.0001;
+  * belongs to the craft rather than to the sheet, so it travels on the action itself.
+  */
+ export function actionCostOf(prices: Prices, action: McAction): number {
+-  if (action.currency === 'restart') return action.cost;
++  if (action.currency === 'restart' || action.currency === 'socket') return action.cost;
+   if (action.currency === 'reforge' && !action.orb) return 0;
+   const cost = stepCost(prices, pricedStepOf(action));
+   return action.currency === 'mark' ? cost * CLOSED_MARK : cost;
+@@ -243,13 +245,14 @@ export function actionCostOf(prices: Prices, action: McAction): number {
+  */
+ export function actionPriceParts(prices: Prices, action: McAction): PricePart[] {
+   if (action.currency === 'restart' || (action.currency === 'reforge' && !action.orb)) return [];
++  if (action.currency === 'socket') return [{ key: `rune:${action.rune}`, kind: 'orb', price: action.cost }];
+   return stepPriceParts(prices, pricedStepOf(action));
+ }
+ 
+ /** Whether the player can play this action — the same permission the linear planner's steps get. */
+ export function allowsAction(policy: CurrencyPolicy | undefined, action: McAction): boolean {
+   // Nobody can "not own" the ability to start over, so there is nothing for a policy to exclude.
+-  if (action.currency === 'restart' || (action.currency === 'reforge' && !action.orb)) return true;
++  if (action.currency === 'restart' || action.currency === 'socket' || (action.currency === 'reforge' && !action.orb)) return true;
+   return allowsStep(policy, pricedStepOf(action));
+ }
+ 
+diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
+index c757062..23b15b5 100644
+--- a/packages/optimizer/src/markovActions.ts
++++ b/packages/optimizer/src/markovActions.ts
+@@ -155,6 +155,8 @@ export interface PastShares { readonly side: 'prefix' | 'suffix' | undefined; re
+  */
+ export function createActionSpace(params: ActionSpaceParams): {
+   actionsOf: (s: McState) => ActionDef[];
++  addedMoves: (s: McState, first: number) => ActionDef[];
++  fillsCrafted: (s: McState, move: ActionDef) => boolean;
+   /** One weighted add at `floor`, both sides — the draw a Forgemark reveal repeats (markovForgemark.ts). */
+   addOutcomes: (s: McState, floor: number, reveal?: Roll['reveal'], side?: 'prefix' | 'suffix') => Dist;
+   /** One random modifier gone, or one off one side, and which positions hold a crafted one: what a Contempt reads (markovContempt.ts). */
+@@ -1061,6 +1063,13 @@ export function createActionSpace(params: ActionSpaceParams): {
+         }
+       }
+     }
++    craftedOnes(s, push);
++    if (restart) push({ currency: 'restart', cost: restart.cost }, restart.dist);
++    return acts;
++  };
++
++  /** The moves that land a crafted modifier on a Rare: the Mark, the Perfect Essences, and the remover's Alloy. */
++  const craftedOnes = (s: McState, push: ReturnType<typeof pusher>): void => {
+     if (params.mark?.buy) {
+       const { id: target } = params.mark;
+       push({ currency: 'perfect-essence', target, mark: true }, markOutcomes(s));
+@@ -1080,12 +1089,31 @@ export function createActionSpace(params: ActionSpaceParams): {
+     if (removerSide !== undefined && remover !== undefined) {
+       push({ currency: 'perfect-essence', target: remover, remover: true }, removerOutcomes(s, removerSide));
+     }
+-    if (restart) push({ currency: 'restart', cost: restart.cost }, restart.dist);
+-    return acts;
++  };
++  /** Whether a move of this item takes all the crafted modifiers an item may hold: with one fewer it's refused (markovRune.ts). */
++  const fillsCrafted = (s: McState, { action: a, dist }: ActionDef): boolean => {
++    if (a.currency !== 'perfect-essence') return false; // a regular Essence and a Contempt are refused beside another crafted modifier, whatever the item may hold
++    const cap = (limits.crafted ?? 1) - 1;
++    // The Mark, and what clears a bone's modifier, leave theirs among the junk, where the state doesn't show it.
++    return a.mark || a.remover ? popcount(s.present & craftedPositions) >= cap : [...dist.keys()].some((k) => popcount(decodeState(k).present & craftedPositions) > cap);
++  };
++  /** Of an item with no position from `first` on filled: the moves it would not have without those, or could it hold one crafted modifier fewer. */
++  const addedMoves = (s: McState, first: number): ActionDef[] => {
++    const acts: ActionDef[] = [];
++    if (markSideOf(s) !== undefined) return acts;
++    const push = pusher(acts);
++    if (s.rarity !== 'rare') {
++      for (const e of essenceTargets) if (e.i >= first) push({ currency: 'essence', target: e.target, tierIndex: e.tierIndex, level: e.level }, essenceOutcomes(s, e.i, e.tierIndex));
++      return acts;
++    }
++    const isNew = new Set(perfectTargets.filter((i) => i >= first).map((i) => representative(list[i]!).id));
++    if (isNew.size === 0 && popcount(s.present & craftedPositions) < (limits.crafted ?? 1) - 1) return acts;
++    craftedOnes(s, push);
++    return acts.filter((a) => fillsCrafted(s, a) || (a.action.currency === 'perfect-essence' && isNew.has(a.action.target)));
+   };
+ 
+   return {
+-    actionsOf, removeOutcomes, craftedPositions, addOutcomes: (s, floor, reveal, side) => addOutcomes(s, floor, side, s.rarity, undefined, false, reveal),
++    actionsOf, addedMoves, fillsCrafted, removeOutcomes, craftedPositions, addOutcomes: (s, floor, reveal, side) => addOutcomes(s, floor, side, s.rarity, undefined, false, reveal),
+     reroll, rolls, landingsOf, removalsOf: removeOutcomes, boneOn: desecrateDraw, pastOf: (s, floor) => ({ side: removerSide, shares: pastOf(s, floor) }),
+   };
+ }
+diff --git a/packages/optimizer/src/markovChain.ts b/packages/optimizer/src/markovChain.ts
+index 3b57332..3712361 100644
+--- a/packages/optimizer/src/markovChain.ts
++++ b/packages/optimizer/src/markovChain.ts
+@@ -19,6 +19,11 @@ export interface Chain {
+   readonly prob: readonly Float64Array[];
+   /** What the state's move costs, once. */
+   readonly cost: Float64Array;
++  /**
++   * By state: whether its move, its odds or (a terminal one) its `c` or `q` are others than when `c` and `q` were last filled. A loop with none of
++   * those in it or after it is not solved again: late in a solve a plan changes in a few hundred places of a hundred thousand.
++   */
++  readonly changed?: Uint8Array;
+ }
+ export interface ChainLimits {
+   /** For a loop too large to eliminate, which is swept: when to call it settled, and when to give up. */
+@@ -66,6 +71,9 @@ export function solveChain(chain: Chain, c: Float64Array, q: Float64Array, limit
+   const at = new Int32Array(n).fill(-1); // a state's row in the loop being solved
+   const stack: number[] = [];
+   const path: number[] = [];
++  const other = chain.changed && Uint8Array.from(chain.changed);
++  /** Whether what `c` and `q` say of this loop still holds. */
++  const holds = (loop: readonly number[]): boolean => other !== undefined && loop.every((i) => other[i] === 0 && to[i]!.every((w, j) => other[w] === 0 || prob[i]![j]! <= 0));
+   let met = 0;
+   const meet = (i: number): void => { seen[i] = low[i] = met++; open[i] = 1; stack.push(i); path.push(i); };
+ 
+@@ -90,9 +98,12 @@ export function solveChain(chain: Chain, c: Float64Array, q: Float64Array, limit
+       // `v` closes a loop: everything above it on the stack is in it, and all it leads to is solved.
+       const loop = stack.splice(stack.lastIndexOf(v));
+       for (const i of loop) open[i] = 0;
++      if (holds(loop)) continue;
+       if (loop.length > 32 && limits.late()) return false;
++      const had = other && loop.map((i) => [c[i]!, q[i]!] as const);
+       const ok = solveLoop(chain, loop, at, c, q, limits);
+       if (!ok) return false;
++      if (other) loop.forEach((i, k) => { other[i] = c[i] === had![k]![0] && q[i] === had![k]![1] ? 0 : 1; });
+     }
+   }
+   return true;
+diff --git a/packages/optimizer/src/markovCompile.ts b/packages/optimizer/src/markovCompile.ts
+index 1b5bbee..680128c 100644
+--- a/packages/optimizer/src/markovCompile.ts
++++ b/packages/optimizer/src/markovCompile.ts
+@@ -81,6 +81,10 @@ class OpenMove extends Move {
+ export const redirected = (a: CompiledAction, to: readonly number[], others?: () => readonly number[]): CompiledAction =>
+   (others ? new OpenMove(a, to, others) : new Move(a.def, oddsOf(a), to, a.hands));
+ 
++/** A move that always leads to `to`. */
++export const sureMove = (def: CompiledAction['def'], to: number): CompiledAction =>
++  new Move(def, { prob: Float64Array.of(1), selfProb: 0, selfAt: -1 }, [to], undefined);
++
+ /** `a` as another action with the same outcomes. */
+ export const renamed = (a: CompiledAction, def: CompiledAction['def']): CompiledAction => new Move(def, oddsOf(a), a.to, a.hands);
+ 
+@@ -147,7 +151,7 @@ function sameDef(a: CompiledAction['def'], b: CompiledAction['def']): boolean {
+ const NO_MOVES: CompiledAction[] = [];
+ 
+ /** Compiles moves against `idxOfState`, which must number every state they lead to (`buildLattice` numbers them all first). */
+-export function createCompiler(idxOfState: ReadonlyMap<StateKey, number>) {
++export function createCompiler(idxOfState: Pick<ReadonlyMap<StateKey, number>, 'get'>) {
+   const compiled: CompiledAction[][] = [];
+   /** What the states and moves kept so far take (markovRoom.ts). */
+   let bytes = 0;
+diff --git a/packages/optimizer/src/markovForgemark.ts b/packages/optimizer/src/markovForgemark.ts
+index c4eaf56..da68aec 100644
+--- a/packages/optimizer/src/markovForgemark.ts
++++ b/packages/optimizer/src/markovForgemark.ts
+@@ -131,6 +131,7 @@ export function classLimits<L extends SideLimits & { readonly crafted?: number }
+ export interface ForgedClass {
+   readonly tag: ForgeTag;
+   readonly actionsOf: (s: McState) => ActionDef[];
++  readonly addedMoves: (s: McState, first: number) => ActionDef[];
+   readonly limits: SideLimits & { readonly crafted?: number };
+ }
+ 
+@@ -398,7 +399,7 @@ export function createForgemark(params: ForgemarkParams): {
+     const more = (sd: 'prefix' | 'suffix'): number => (tag.room === sd ? 1 : 0);
+     const [wp, ws] = [tag.wp ?? 0, tag.ws ?? 0];
+     const { remover: _, ...uncrafted } = params;
+-    const { actionsOf, reroll, pastOf } = createActionSpace({
++    const { actionsOf, addedMoves, reroll, pastOf } = createActionSpace({
+       ...(tag.room ? uncrafted : params), locked: true, ...(tag.past ? { past: tag.past.n } : {}), ...(wp + ws > 0 ? { closed: { prefix: wp, suffix: ws, without: (sd) => (sd === 'prefix' ? closedSpace(wp - 1, ws) : closedSpace(wp, ws - 1)) } } : {}),
+       list: list.map((t, i) => (has(tag.fp, i) ? { ...t, fractured: true } : t)),
+       limits: own,
+@@ -408,7 +409,7 @@ export function createForgemark(params: ForgemarkParams): {
+       encode: (present, blocked, jp, js, flagged, rarity) =>
+         forgedKey(encodeState(present, blocked, jp, js, flagged, rarity), tag),
+     });
+-    const made = { tag, reroll, pastOf, actionsOf: wp + ws > 0 ? (s: McState) => [...actionsOf(s), ...waitingApart(s)] : actionsOf, limits: own };
++    const made = { tag, reroll, pastOf, addedMoves, actionsOf: wp + ws > 0 ? (s: McState) => [...actionsOf(s), ...waitingApart(s)] : actionsOf, limits: own };
+     classes.set(id, made);
+     return made;
+   };
+diff --git a/packages/optimizer/src/markovFromItem.ts b/packages/optimizer/src/markovFromItem.ts
+index ea16b7b..4f7ff8f 100644
+--- a/packages/optimizer/src/markovFromItem.ts
++++ b/packages/optimizer/src/markovFromItem.ts
+@@ -41,12 +41,14 @@ import type { FluxUse } from './markovFlux.ts';
+ import type { PolicyEdge, PolicyNode, RouteTable } from './markovRoute.ts';
+ import type { Holding } from './markovStarts.ts';
+ import type { ReplayOptions, ReplayReport } from './markovReplay.ts';
+-import type { Answer, Why } from './markovProblem.ts';
++import type { Answer, McProblem, Why } from './markovProblem.ts';
+ import { resolveProblem } from './markovProblem.ts';
+ import { buildLattice, type BuiltLattice, type McLattice } from './markovLattice.ts';
+ import { withoutLocks } from './markovStages.ts';
+ import { isWhittledMove, secondPass, whittledKeyOf } from './markovWhittled.ts';
+ import { ownPass } from './markovOwn.ts';
++import { couldNeedRune, runeOnTop, sameCraft, withLateRune, type SolvedPlan } from './markovRune.ts';
++import { whittles } from './markovWhittling.ts';
+ import { solveLattice } from './markovSolve.ts';
+ import { readOut } from './markovReadout.ts';
+ 
+@@ -186,6 +188,12 @@ export interface MarkovResult {
+   /** The solved policy played on real items — present exactly when `replay` was asked for and the solve
+    *  was EXACT. See markovReplay.ts. */
+   readonly replay?: ReplayReport;
++  /** The plan without a second pass, to build the craft with Astrid's Creativity on (`runeFromPlan`). Only where `keepBuilt` asked. */
++  readonly built?: SolvedPlan;
++  /** …or what plays it, where `playLater` asked for that. */
++  readonly playOut?: () => ReplayReport;
++  /** How many moves of this craft can't be made without Astrid's Creativity, on a solve that was told what it costs (`lateRune`). */
++  readonly runeMoves?: number;
+ }
+ 
+ /**
+@@ -196,9 +204,9 @@ export interface MarkovResult {
+ export interface MarkovProgress {
+   /**
+    * `omen`: the second pass, which adds the Omen of Whittling (markovWhittled.ts). `narrowed`: the smaller crafts tried once
+-   * this one ran out (markovNarrowed.ts), after whatever the bar had reached.
++   * this one ran out (markovNarrowed.ts), after whatever the bar had reached. `rune`: the whole craft again with Astrid's Creativity (markovRune.ts).
+    */
+-  readonly phase: 'actions' | 'solve' | 'omen' | 'narrowed';
++  readonly phase: 'actions' | 'solve' | 'omen' | 'narrowed' | 'rune';
+   readonly done: number;
+   readonly total: number;
+ }
+@@ -400,6 +408,17 @@ export interface MarkovOptions {
+    * and numbers drawn from it would describe a plan nobody should follow.
+    */
+   readonly replay?: ReplayOptions;
++  /** Hand the play-out back as `MarkovResult.playOut` instead of playing it, for a caller with another plan to weigh against this one first. */
++  readonly playLater?: boolean;
++  /** Keep what the plan was solved on, for `runeFromPlan`. It is most of what a solve takes up. */
++  readonly keepBuilt?: boolean;
++  /**
++   * Astrid's Creativity may be socketed on the way, at this price (markovRune.ts). The item given has to hold the two crafted modifiers the rune
++   * allows: what it may hold before the rune is in is worked out here. Neither the Omen of Whittling nor the item's own unwanted modifiers told
++   * apart are played on such a plan: both look its states up by names that don't say whether the rune is in. `orNothing`: only where a move needs the
++   * rune. Where none does there is no plan in the answer, and `runeMoves` is 0.
++   */
++  readonly lateRune?: { readonly price: number; readonly orNothing?: true };
+ }
+ 
+ 
+@@ -465,9 +484,15 @@ export function markovFromItem(
+   // outright — a refusal by name, or an item that is already finished.
+   const problem = resolveProblem(data, rawPrices, start, targets, opts, bones, refuse);
+   if ('answer' in problem) return problem.answer;
+-  const free = withoutLocks(problem, (o) => resolveProblem(data, rawPrices, start, targets, o, bones, refuse), opts, refuse);
++  const unneeded = (): MarkovResult => ({ ...fail('no move of this craft needs Astrid’s Creativity'), runeMoves: 0 });
++  if (opts.lateRune?.orNothing && !couldNeedRune(problem)) return unneeded();
++  // With Astrid's Creativity there is a plan already, or no other way: it's built once, locks and all.
++  const free = opts.lateRune ? undefined : withoutLocks(problem, (o) => resolveProblem(data, rawPrices, start, targets, o, bones, refuse), opts, refuse);
+   if (free && 'answer' in free) return free.answer;
+-  const lattice = buildLattice(problem, free?.then ?? opts, refuse, free);
++  const built = buildLattice(problem, free?.then ?? opts, refuse, free);
++  const late = opts.lateRune === undefined || 'answer' in built ? undefined : withLateRune(built, problem, opts.lateRune.price, opts, refuse);
++  if (late && !('answer' in late) && late.needed === 0 && opts.lateRune?.orNothing) return unneeded();
++  const lattice = late === undefined ? built : 'answer' in late ? late : late.lattice;
+   const solved = 'answer' in lattice ? lattice : solveLattice(problem, lattice, free?.then ?? opts, refuse);
+   if (free?.plan && ('answer' in solved || solved.bound !== 'exact')) {
+     // The locks were too much for the clock. What the craft costs without them is what a plan really costs, so it is a ceiling,
+@@ -485,13 +510,19 @@ export function markovFromItem(
+   }
+   if ('answer' in lattice) return lattice.answer;
+   if ('answer' in solved) return solved.answer;
++  if (late && !('answer' in late)) {
++    const result = readOut(problem, plain(lattice), solved, opts, bones, refuse);
++    if ('answer' in result) return result.answer;
++    return { ...result, runeMoves: late.needed, ...(whittlesHere(problem, opts) ? { omenUntried: true as const } : {}) };
++  }
++  const kept = opts.keepBuilt ? { built: { problem, lattice, solved, opts } } : {};
+   // Then again with the Omen of Whittling in play, from that plan (markovWhittled.ts).
+   const omen = secondPass(problem, lattice, solved, opts, refuse);
+   if (omen.kind === 'plan') {
+     const { w } = omen;
+     const better = readOut(w.problem, w.lattice, omen.solved, opts, bones, refuse, { locate: { bands: w.levels.info }, without: solved.V, keyOf: whittledKeyOf(w) });
+     if (!('answer' in better) && [...better.policy.values()].some(isWhittledMove)) {
+-      return { ...better, whittled: { without: solved.V[lattice.idxOfState.get(problem.restartKey)!]!, atBest: omen.atBest } };
++      return { ...better, ...kept, whittled: { without: solved.V[lattice.idxOfState.get(problem.restartKey)!]!, atBest: omen.atBest } };
+     }
+   }
+   // …or, where the omen is not played, with the item's own unwanted modifiers told apart (markovOwn.ts).
+@@ -499,7 +530,41 @@ export function markovFromItem(
+   const result = own ? readOut(own.problem, own.lattice, own.solved, opts, bones, refuse, { locate: { own: own.own }, without: solved.V, keyOf: own.keyOf })
+     : readOut(problem, plain(lattice), solved, opts, bones, refuse);
+   if ('answer' in result) return result.answer;
+-  return omen.kind === 'untried' ? { ...result, omenUntried: true } : result;
++  return { ...result, ...kept, ...(omen.kind === 'untried' ? { omenUntried: true } : {}) };
++}
++
++/**
++ * The craft `had` is the plan of, with Astrid's Creativity at this price, built on what was worked out for that plan (markovRune.ts): what it costs, and
++ * `read` for the whole answer. `needed` is 0 where no move needs the rune. Undefined where that plan is no ground to build on: `lateRune` is then the way.
++ * `start` has to hold the two crafted modifiers the rune allows.
++ */
++export function runeFromPlan(
++  data: PatchData, rawPrices: Prices, had: SolvedPlan, start: ItemState, targets: readonly TierTarget[], price: number, more: Pick<MarkovOptions, 'maxMillis' | 'buildMillis' | 'onProgress'>,
++): { readonly needed: number; readonly cost: number; readonly bound: MarkovResult['bound']; readonly read: () => MarkovResult } | undefined {
++  const { onProgress: _, seedFrom: __, maxMillis: ___, buildMillis: ____, ...same } = had.opts;
++  const opts: MarkovOptions = { ...same, ...more, lateRune: { price } };
++  const refuse = (reason: string, why: Why = {}): Answer => ({ answer: { expectedCost: Infinity, feasible: false, converged: true, bound: 'exact', reason, nodes: [], edges: [], policy: new Map(), ...why } });
++  const bones = boneRole(data, rawPrices, start, targets, opts.policy);
++  const problem = resolveProblem(data, rawPrices, start, targets, opts, bones, refuse);
++  if ('answer' in problem || !sameCraft(had.problem, problem)) return undefined;
++  const given = (answer: MarkovResult) => ({ needed: answer.runeMoves ?? 1, cost: Infinity, bound: answer.bound, read: () => answer });
++  const on = couldNeedRune(problem) ? runeOnTop(had, problem, price, opts, refuse) : { needed: 0 as const };
++  if (!on) return undefined;
++  if ('answer' in on) return given(on.answer);
++  if (on.needed === 0 || !('lattice' in on)) return given({ ...refuse('no move of this craft needs Astrid’s Creativity').answer, runeMoves: 0 });
++  const { lattice, plan, needed } = on;
++  const solved = solveLattice(problem, lattice, opts, refuse, plan);
++  if ('answer' in solved) return given(solved.answer);
++  return {
++    needed, cost: solved.V[lattice.idxOfState.get(problem.restartKey)!]!, bound: solved.bound,
++    read: () => {
++      const result = readOut(problem, plain(lattice), solved, opts, bones, refuse);
++      if ('answer' in result) return result.answer;
++      return { ...result, runeMoves: needed, ...(whittlesHere(problem, opts) ? { omenUntried: true as const } : {}) };
++    },
++  };
+ }
++/** Whether the Omen of Whittling would have a pass of its own here. */
++const whittlesHere = (p: McProblem, opts: MarkovOptions): boolean => opts.whittling === true && whittles(p.prices, opts.policy, p.level).length > 0;
+ 
+-const plain = ({ landingsOf: _landingsOf, bytes: _bytes, ...lattice }: BuiltLattice): McLattice => lattice;
++const plain = ({ landingsOf: _landingsOf, strands: _strands, bytes: _bytes, ...lattice }: BuiltLattice): McLattice => lattice;
+diff --git a/packages/optimizer/src/markovLattice.ts b/packages/optimizer/src/markovLattice.ts
+index 2b83870..f34067d 100644
+--- a/packages/optimizer/src/markovLattice.ts
++++ b/packages/optimizer/src/markovLattice.ts
+@@ -37,10 +37,11 @@ const FLUX_AND_MARKS = 4;
+ /** The craft already built without locks (markovFromItem.ts): its moves are taken over, and `fits` says whether this many states are worth building. */
+ export interface WithoutLocks { readonly lattice: BuiltLattice; readonly fits: (states: number) => boolean }
+ 
+-export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, free?: WithoutLocks) {
++/** What any item of the craft can do, and which are finished: what `buildLattice` lays out item by item, and markovRune.ts for the few it adds. */
++export function movesFor(p: McProblem, opts: MarkovOptions) {
+   const {
+     data, start, prices, level, limits, spare, pools, list, n, siblings, desecratedBit, conflicts, side,
+-    fillCostOf, encode, isGoal, onlyCanonical, restartKey, desecratable, forgemarkGrades, fracturing, exaltPrice, remover, mark, fillers, catalysts,
++    encode, isGoal, restartKey, desecratable, forgemarkGrades, fracturing, remover, mark, fillers, catalysts,
+   } = p;
+   const spaceParams = {
+     data, prices, level, pools, list, side, desecratable, limits, siblings,
+@@ -58,7 +59,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       ? {}
+       : { restart: { cost: opts.restartCost, dist: new Map([[restartKey, 1]]) } }),
+   };
+-  const { actionsOf, rolls, landingsOf, removeOutcomes, craftedPositions } = createActionSpace({ ...spaceParams, encode });
++  const { actionsOf, addedMoves, fillsCrafted, rolls, landingsOf, removeOutcomes, craftedPositions } = createActionSpace({ ...spaceParams, encode });
+   /** From an item with the Mark of the Abyssal Lord on, the next move is the bone (markovActions.ts). */
+   const unmarked = (moves: ((s: McState) => ActionDef[]) | undefined) => moves && ((s: McState): ActionDef[] => (markSideOf(s) === undefined ? moves(s) : []));
+   // A miss is only ever started over from, so where the craft can't be, no vial is offered.
+@@ -70,15 +71,6 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+ 
+   const fluxActions = typeof p.fluxes !== 'object' ? undefined : unmarked(createFluxes({ prices, policy: opts.policy, list, classes: p.classes, encode }));
+ 
+-  // Only enumerate the rarities the craft can actually occupy. A from-item craft is Rare throughout,
+-  // so it keeps exactly the state space (and solve time) it had before rarity existed; a craft that
+-  // starts lower has to carry the rungs it climbs through.
+-  const rarities: McRarity[] = start.rarity === 'rare' ? ['rare']
+-    : start.rarity === 'magic' ? ['magic', 'rare']
+-    : ['normal', 'magic', 'rare'];
+-  const allStates = enumerateStates(n, side, desecratable, rarities, conflicts, onlyCanonical, limits, mark !== undefined, list.findIndex(isHybrid));
+-  const unforgedCount = allStates.length;
+-
+   /*
+    * The goal states — found by TESTING the lattice, not by naming keys.
+    *
+@@ -135,6 +127,27 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       twoMarks: loopSides(remover, opts.fullSideRules, spare, list),
+       ...(fracturing && opts.markedFracture !== false && !RULES.marksWait ? { orbBelow: opts.lockCeiling ?? Infinity } : {}) });
+ 
++  const restartOnly: ActionDef[] | undefined = opts.restartCost === undefined ? undefined
++    : [{ action: { currency: 'restart', cost: opts.restartCost }, cost: opts.restartCost, dist: new Map([[restartKey, 1]]) }];
++  /** The moves that lock a modifier, or lead to an item where one is. */
++  const lockingMoves = (s: McState): ActionDef[] => (!forge || markSideOf(s) !== undefined ? [] // its next move is the bone
++    : [...(contempt?.(s) ?? []), ...forge.forgemarkActions(s), ...forge.waitingActions(s), ...(fracturing ? fractureActions(s, list, prices, opts.restartCost !== undefined).map(forge.apart) : [])]);
++  return { actionsOf, addedMoves, fillsCrafted, landingsOf, vialActions, fluxActions, carvedMask, statesOf, finishedIn, strands, forge, restartOnly, lockingMoves };
++}
++
++export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, free?: WithoutLocks) {
++  const { start, limits, list, n, conflicts, side, fillCostOf, encode, isGoal, onlyCanonical, restartKey, desecratable, exaltPrice, mark } = p;
++  const { actionsOf, landingsOf, vialActions, fluxActions, carvedMask, statesOf, finishedIn, strands, forge, restartOnly, lockingMoves } = movesFor(p, opts);
++
++  // Only enumerate the rarities the craft can actually occupy. A from-item craft is Rare throughout,
++  // so it keeps exactly the state space (and solve time) it had before rarity existed; a craft that
++  // starts lower has to carry the rungs it climbs through.
++  const rarities: McRarity[] = start.rarity === 'rare' ? ['rare']
++    : start.rarity === 'magic' ? ['magic', 'rare']
++    : ['normal', 'magic', 'rare'];
++  const allStates = enumerateStates(n, side, desecratable, rarities, conflicts, onlyCanonical, limits, mark !== undefined, list.findIndex(isHybrid));
++  const unforgedCount = allStates.length;
++
+   const goalKeys = new Set<StateKey>();
+   /** What finishing costs in a forged goal: its fractured junk fills slots `fillCostOf` counts as empty. */
+   const forgedFill = new Map<StateKey, number>();
+@@ -177,8 +190,6 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+   const forging: (ActionDef[] | undefined)[] = []; // by unforged state: its moves that lock a modifier, added after its others
+   const classes: { readonly first: number; readonly end: number; readonly actionsOf: (s: McState) => ActionDef[] }[] = [];
+   let brickAt = -1;
+-  const restartOnly: ActionDef[] | undefined = opts.restartCost === undefined ? undefined
+-    : [{ action: { currency: 'restart', cost: opts.restartCost }, cost: opts.restartCost, dist: new Map([[restartKey, 1]]) }];
+   let brick = vialActions !== undefined;
+   if (forge) {
+     const perSlot = opts.fillOnFinish ? exaltPrice ?? 0 : 0;
+@@ -189,9 +200,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+       if (late(i)) return tooSlow();
+       const key = allStates[i]!;
+       if (goalKeys.has(key)) continue;
+-      const s = decodeState(key);
+-      if (markSideOf(s) !== undefined) continue; // its next move is the bone
+-      const defs = [...(contempt?.(s) ?? []), ...forge.forgemarkActions(s), ...forge.waitingActions(s), ...(fracturing ? fractureActions(s, list, prices, opts.restartCost !== undefined).map(forge.apart) : [])];
++      const defs = lockingMoves(decodeState(key));
+       if (defs.length === 0) continue;
+       forging[i] = defs;
+       for (const def of defs) {
+@@ -374,7 +383,7 @@ export function buildLattice(p: McProblem, opts: MarkovOptions, fail: Refuse, fr
+ 
+   return {
+     rarities, allStates, goalKeys, goalKey, magicGoalKey, idxOfState, N, compiled, cheapestAction, widestOffer,
+-    isGoalIdx, finishCost, canRestart, canReachPushForward, canReach, landingsOf, bytes: taken + compiler.bytes(),
++    isGoalIdx, finishCost, canRestart, canReachPushForward, canReach, landingsOf, strands, bytes: taken + compiler.bytes(),
+   };
+ }
+ 
+@@ -416,5 +425,8 @@ export function prob1(
+ }
+ 
+ /** …with where a roll lands, which only the build knows (markovWhittled.ts), and what it all takes (markovRoom.ts). */
+-export type BuiltLattice = Exclude<ReturnType<typeof buildLattice>, { answer: unknown }>;
+-export type McLattice = Omit<BuiltLattice, 'landingsOf' | 'bytes'>;
++export type BuiltLattice = Exclude<ReturnType<typeof buildLattice>, { answer: unknown }> & {
++  /** It has its items with Astrid's Creativity in and without (markovRune.ts). */
++  readonly late?: true;
++};
++export type McLattice = Omit<BuiltLattice, 'landingsOf' | 'strands' | 'bytes'>;
+diff --git a/packages/optimizer/src/markovLocate.ts b/packages/optimizer/src/markovLocate.ts
+index 128a951..c1b399d 100644
+--- a/packages/optimizer/src/markovLocate.ts
++++ b/packages/optimizer/src/markovLocate.ts
+@@ -12,9 +12,10 @@ import { isOddPick } from './markovFlux.ts';
+ import { bandedKey } from './markovLevels.ts';
+ import type { OwnMod, RouteTable } from './markovRoute.ts';
+ import type { McTarget, StateKey } from './markovState.ts';
+-import { bit, classifyStart, ownKey } from './markovState.ts';
++import { bit, classifyStart, ownKey, withRuneKey } from './markovState.ts';
+ import { encoderFor } from './markovSymmetry.ts';
+ 
++const NO_RUNE = 'This plan never has Astrid’s Creativity in an item like that one.';
+ /** Which of the unwanted modifiers it came with `item` still holds, a bit for each (markovOwn.ts). */
+ export function ownLeft(item: Pick<ItemState, 'prefixes' | 'suffixes'>, own: readonly OwnMod[]): number {
+   const on = [...item.prefixes, ...item.suffixes];
+@@ -77,7 +78,9 @@ export function keyOfItem(table: RouteTable, data: PatchData, item: ItemState):
+   }
+ 
+   const s = classifyStart(data, item, list, idxOf, new Map(at.blocks), false, at.marks === true);
+-  const key = encoderFor(at.classes.map((c) => [...c]))(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity);
++  const bare = encoderFor(at.classes.map((c) => [...c]))(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity);
++  if (!at.lateRune && Boolean(item.runeIn) !== Boolean(at.runeIn)) return { ok: false, reason: item.runeIn ? NO_RUNE : 'This plan has Astrid’s Creativity in every item.' };
++  const key = at.lateRune && item.runeIn ? withRuneKey(bare) : bare;
+   // A plan that remembers level bands keeps the item under its own name where it holds that state.
+   const banded = at.bands && bandedKey(at.bands, at.classes, data, s, item, idxOf, new Map(at.blocks));
+   if (banded !== undefined) {
+@@ -89,7 +92,8 @@ export function keyOfItem(table: RouteTable, data: PatchData, item: ItemState):
+   if (own >= 0) return { ok: true, key: mine, index: own, ...(item.level !== at.level ? { level: item.level } : {}) };
+   const index = table.keys.indexOf(key);
+   if (index < 0) {
+-    const rarityCode = key.slice(key.lastIndexOf(':') + 1);
++    if (key !== bare && table.keys.includes(bare)) return { ok: false, reason: NO_RUNE };
++    const rarityCode = bare.slice(bare.lastIndexOf(':') + 1);
+     const holdsRarity = table.keys.some((k) => k.endsWith(`:${rarityCode}`));
+     return {
+       ok: false,
+diff --git a/packages/optimizer/src/markovMethod.ts b/packages/optimizer/src/markovMethod.ts
+index bbdfa9e..7696a04 100644
+--- a/packages/optimizer/src/markovMethod.ts
++++ b/packages/optimizer/src/markovMethod.ts
+@@ -759,7 +759,7 @@ export function specOf(t: Pick<RouteTable, 'positions' | 'slotMasks'>, a: McActi
+   switch (a.currency) {
+     case 'restart': return { currency: 'restart' };
+     case 'chaos': return a.whittling || a.strength ? undefined : { currency: 'chaos', ...(a.side ? { side: a.side } : {}) };
+-    case 'forgemark': case 'mark': case 'reforge': case 'fracture': case 'greater-exalt': case 'bloodvial': case 'flux': case 'contempt': return undefined; // no rule names these yet (v1)
++    case 'forgemark': case 'mark': case 'reforge': case 'fracture': case 'greater-exalt': case 'bloodvial': case 'flux': case 'contempt': case 'socket': return undefined; // no rule names these yet (v1)
+     case 'exalt': { // nor a catalysed Exalt
+       if (a.catalyst !== undefined) return undefined;
+       return { currency: 'exalt', strength: a.strength, ...(a.side ? { side: a.side } : {}) };
+diff --git a/packages/optimizer/src/markovReadout.ts b/packages/optimizer/src/markovReadout.ts
+index afce02d..a4f7530 100644
+--- a/packages/optimizer/src/markovReadout.ts
++++ b/packages/optimizer/src/markovReadout.ts
+@@ -8,10 +8,11 @@ import { ECHOES_OMEN, stepAvailable } from './cost.ts';
+ import type { Loosener, McAction } from './markovActions.ts';
+ import { actionCostOf, pricedStepOf } from './markovActions.ts';
+ import type { McState, StateKey } from './markovState.ts';
+-import { decodeState, FLAG_NONE } from './markovState.ts';
++import { decodeState, FLAG_NONE, withRuneKey } from './markovState.ts';
+ import type { LocateInfo, RouteTable } from './markovRoute.ts';
+ import { finishesFrom, routeFrom, type RivalMove } from './markovRoute.ts';
+ import { startCandidates } from './markovStarts.ts';
++import type { ReplayOptions, ReplayReport } from './markovReplay.ts';
+ import { replayPolicy } from './markovReplay.ts';
+ import type { MarkovOptions, MarkovResult } from './markovFromItem.ts';
+ import type { Answer, McProblem, Refuse } from './markovProblem.ts';
+@@ -41,6 +42,7 @@ export function tableFrame(p: McProblem, l: McLattice): TableFrame {
+       classes,
+       locked: locked.map((lk) => lk.mod.id).sort(),
+       ...(mark ? { marks: true as const } : {}),
++      ...(l.late ? { lateRune: true as const } : (p.limits.crafted ?? 1) > 1 ? { runeIn: true as const } : {}),
+       ...(lockCeiling === undefined ? {} : { lockCeiling }),
+     },
+   };
+@@ -185,13 +187,12 @@ export function readOut(
+     outStart, outTo: Int32Array.from(outTo), outProb: Float64Array.from(outProb), rerollAbove, ...(others.size > 0 ? { others } : {}),
+   });
+ 
+-  Object.defineProperty(table, 'rivals', { enumerable: false, value: (i: number): readonly RivalMove[] => {
+-    const best = bestAction(allStates[i]!);
+-    if (!best) return [];
++  /** The best move of each sort there is from a state, cheapest first. */
++  const bestOfEach = (i: number, sortOf: (a: CompiledAction) => string, but?: string): readonly RivalMove[] => {
+     const byKind = new Map<string, { readonly a: CompiledAction; readonly more: number }>();
+     for (const a of compiled[i]!) {
+       const more = addedBy(a, i);
+-      if (Number.isFinite(more) && kindOf(a) !== kindOf(best) && more < (byKind.get(kindOf(a))?.more ?? Infinity)) byKind.set(kindOf(a), { a, more });
++      if (Number.isFinite(more) && sortOf(a) !== but && more < (byKind.get(sortOf(a))?.more ?? Infinity)) byKind.set(sortOf(a), { a, more });
+     }
+     return [...byKind.values()].sort((x, y) => x.more - y.more).map(({ a, more }) => {
+       const { action, cost } = published(a);
+@@ -200,7 +201,17 @@ export function readOut(
+       eachRealized(i, a, (at, p) => { if (p > 0) { to.push(at); prob.push(p); } });
+       return { action, cost, more, to, prob, ...(a.others ? { worst: true as const } : {}), ...bar };
+     });
++  };
++  /** What he'd pick up for it, its grade included: a Greater and a Perfect Regal are two, as are two Essences, two levels of one, and two vials. */
++  const orbOf = (a: CompiledAction): string => {
++    const of = a.def.action as Partial<Record<'strength' | 'ancient' | 'target' | 'level' | 'flux' | 'vial', unknown>>;
++    return [kindOf(a), of.strength ?? 'base', of.ancient, of.target, of.level, of.flux, of.vial].join(' ');
++  };
++  Object.defineProperty(table, 'rivals', { enumerable: false, value: (i: number): readonly RivalMove[] => {
++    const best = bestAction(allStates[i]!);
++    return best ? bestOfEach(i, kindOf, kindOf(best)) : [];
+   } });
++  Object.defineProperty(table, 'orbs', { enumerable: false, value: (i: number): readonly RivalMove[] => (goalKeys.has(allStates[i]!) ? [] : bestOfEach(i, orbOf)) });
+ 
+   // The craft's own route: the walk any other root gets too, from the start (markovRoute.ts).
+   const { nodes, edges } = routeFrom(table, startIdx);
+@@ -216,15 +227,20 @@ export function readOut(
+    */
+   const holdings = startCandidates({
+     list, slotMasks, rarities, encode, obstacles: siblings.obstacles.prefix | siblings.obstacles.suffix,
+-    valueAt: (key) => { const i = idxOfState.get(key); return i === undefined ? undefined : V[i]; },
++    valueAt: (key) => {
++      const i = idxOfState.get(key);
++      // Two crafted modifiers are only ever on an item with Astrid's Creativity in.
++      const at = i !== undefined && l.late && !Number.isFinite(V[i]!) ? idxOfState.get(withRuneKey(key)) ?? i : i;
++      return at === undefined ? undefined : V[at];
++    },
+   });
+   // What clears a desecrated modifier, cheapest first, and what to do on a real item where a loose modifier keeps every one of them off.
+   const loosen = LOOSENERS.filter((action) => stepAvailable(prices, opts.policy, pricedStepOf(action))).sort((a, b) => actionCostOf(prices, a) - actionCostOf(prices, b))[0];
+   const clearing = p.remover?.byPrice && { ...p.remover.byPrice, ...(loosen ? { loosen } : {}) };
+   // Played on real items when asked — the replay classifies every item the way `s0` was classified and
+   // asks this very policy what to do, so it can only ever describe the plan the result reports.
+-  const replay = opts.replay && bound === 'exact' && (opts.replay.when?.(V[idxOfState.get(restartKey)!]!) ?? true)
+-    ? replayPolicy({
++  const playOut = opts.replay && bound === 'exact' && (opts.replay.when?.(V[idxOfState.get(restartKey)!]!) ?? true)
++    ? (replaying: ReplayOptions): ReplayReport => replayPolicy({
+       data, start, list, idxOf, encode, policy, blocks: siblings.blocks,
+       isGoal: p.isGoal,
+       valueOf: (key) => { const i = idxOfState.get(key); return i === undefined ? undefined : V[i]; },
+@@ -234,7 +250,7 @@ export function readOut(
+       costOf: (a) => actionCostOf(prices, a),
+       removerOn: p.removerOn, ...(loosen ? { loosen } : {}), ...(p.remover?.byPrice ? { removers: p.remover.byPrice } : {}),
+       ...(banded ? { bandedKey: banded.keyOf } : {}),
+-      ...(p.catalysts ? { catalystTimes: p.catalysts.times } : {}), ...(p.mark ? { marks: true } : {}),
++      ...(p.catalysts ? { catalystTimes: p.catalysts.times } : {}), ...(p.mark ? { marks: true } : {}), ...(l.late ? { lateRune: true } : {}),
+       // An omened Desecration rerolls where the plan does, at the line the table records.
+       ...(prices.omens[ECHOES_OMEN] !== undefined ? { reroll: {
+         cost: prices.omens[ECHOES_OMEN],
+@@ -244,7 +260,7 @@ export function readOut(
+           return Number.isFinite(v) ? v : undefined;
+         },
+       } } : {}),
+-    }, opts.replay)
++    }, replaying)
+     : undefined;
+   // Its own read, at the STARTING rarity — see the note above on why that differs from `holdings`.
+   const bareIdx = idxOfState.get(encode(0, 0, 0, 0, FLAG_NONE, s0.rarity));
+@@ -263,6 +279,7 @@ export function readOut(
+     // a held item whose first phase did not settle has no plan known to finish.
+     ...(opts.keepRoutes && (bound === 'exact' || (bound === 'upper' && finishesFrom(table, startIdx))) ? { routes: table } : {}),
+     ...(opts.restartCost !== undefined ? { restartCost: opts.restartCost } : {}),
+-    ...(replay ? { replay } : {}),
++    // Later where another plan may still take this one's place (`MarkovOptions.playLater`): it's played by whoever keeps it.
++    ...(playOut && opts.playLater ? { playOut: () => playOut(opts.replay!) } : playOut ? { replay: playOut(opts.replay!) } : {}),
+   };
+ }
+diff --git a/packages/optimizer/src/markovReplay.ts b/packages/optimizer/src/markovReplay.ts
+index c14b99d..a7541e9 100644
+--- a/packages/optimizer/src/markovReplay.ts
++++ b/packages/optimizer/src/markovReplay.ts
+@@ -27,7 +27,7 @@ import type { Loosener, McAction } from './markovActions.ts';
+ import { RULES, markFloorAt } from './cost.ts';
+ import { FRACTURE_MIN_MODS } from './markovFracture.ts';
+ import type { McState, McTarget, StateEncoder, StateKey } from './markovState.ts';
+-import { BRICK_KEY, bit, classifyStart, closedOn, decodeState, encodeState as encodeStateRaw, forgedKey, isBrick } from './markovState.ts';
++import { BRICK_KEY, bit, classifyStart, closedOn, decodeState, encodeState as encodeStateRaw, forgedKey, isBrick, withRuneKey } from './markovState.ts';
+ import { mulberry32 } from './simulate.ts';
+ 
+ /**
+@@ -180,6 +180,8 @@ export interface ReplayContext {
+   readonly bandedKey?: (s: McState, item: ItemState) => StateKey | undefined;
+   /** The craft plays the Mark of the Abyssal Lord: read as such on an item. */
+   readonly marks?: boolean;
++  /** Astrid's Creativity is socketed on the way: an item with it in has a name of its own, and one without holds one crafted modifier fewer than `start.base` says. */
++  readonly lateRune?: boolean;
+   /** How many times likelier a catalysed Exalt makes its tag (markovCatalyst.ts), exactly as the solve had it. */
+   readonly catalystTimes?: number;
+   /**
+@@ -190,7 +192,7 @@ export interface ReplayContext {
+ }
+ 
+ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayReport {
+-  const { data, start, list, idxOf, blocks, encode, policy, isGoal, costOf, removerOn, loosen, removers, finishCost, valueOf, restartCost, reroll, catalystTimes, bandedKey, marks = false } = ctx;
++  const { data, start, list, idxOf, blocks, encode, policy, isGoal, costOf, removerOn, loosen, removers, finishCost, valueOf, restartCost, reroll, catalystTimes, lateRune, bandedKey, marks = false } = ctx;
+   const runs = Math.max(1, Math.floor(opts.runs));
+   const rng = mulberry32(opts.seed ?? 1);
+   const maxActions = opts.maxActions ?? 1_000_000;
+@@ -253,9 +255,12 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+     }
+     return s;
+   };
+-  const keyOf = (s: McState, item: ItemState): StateKey => bandedKey?.(s, item) ?? (s.forge === undefined
++  const plainKeyOf = (s: McState): StateKey => (s.forge === undefined
+     ? encode(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity)
+     : isBrick(s) ? BRICK_KEY : forgedKey(encodeStateRaw(s.present, s.blocked, s.jp, s.js, s.flagged, s.rarity), s.forge));
++  const keyOf = (s: McState, item: ItemState): StateKey => bandedKey?.(s, item) ?? (lateRune && item.runeIn ? withRuneKey(plainKeyOf(s)) : plainKeyOf(s));
++  /** How many crafted modifiers it may hold: one fewer until the rune is in, where the plan sockets it on the way. */
++  const craftedCap = (item: ItemState): number => limitsOf(start.base).crafted - (lateRune && !item.runeIn ? 1 : 0);
+   /** What the lattice calls junk: no position's, no sibling's, not fractured. */
+   const isJunk = (p: PlacedMod): boolean => !p.fractured && !idxOf.has(p.modId) && !blocks.has(p.modId);
+   /** `k` of `from`, uniformly without replacement — the lattice knows how many junk mods, never which. */
+@@ -518,6 +523,8 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+       }
+       case 'restart':
+         return start;
++      case 'socket':
++        return { ...item, runeIn: true };
+       case 'forgemark':
+         return forgemark(action, item);
+       case 'mark':
+@@ -546,7 +553,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         if (action.mark) {
+           // The Mark is a prefix or a suffix: either side with room, evenly (`markOutcomes`).
+           const left = remove(item, action.side);
+-          if (craftedOn(left) >= limitsOf(start.base).crafted) return undefined;
++          if (craftedOn(left) >= craftedCap(item)) return undefined;
+           const open = (['prefix', 'suffix'] as const).filter((sd) => !sideFull(left, sd));
+           return place(left, open[Math.floor(rng() * open.length)]!, { modId: asked.id, tierName: asked.tiers[0]!.name }, left.rarity);
+         }
+@@ -558,7 +565,7 @@ export function replayPolicy(ctx: ReplayContext, opts: ReplayOptions): ReplayRep
+         const mid = item.prefixes.length + item.suffixes.length === 0 ? item
+           : remove(item, action.side ?? (addFull ? mod.type : undefined));
+         if ((mod.type === 'prefix' ? mid.prefixes : mid.suffixes).length >= capOf(mid.rarity, mod.type, mid)) return undefined;
+-        if (craftedOn(mid) >= limitsOf(start.base).crafted) return undefined;
++        if (craftedOn(mid) >= craftedCap(item)) return undefined;
+         const tier = Math.min(minIndex, mod.tiers.length - 1);
+         return mod.eitherSide ? place(mid, mod.type, { modId: mod.id, tierName: mod.tiers[tier]!.name }, mid.rarity) : given(mid, mod, tier, mid.rarity);
+       }
+diff --git a/packages/optimizer/src/markovRoute.ts b/packages/optimizer/src/markovRoute.ts
+index d2d0a6e..86b678c 100644
+--- a/packages/optimizer/src/markovRoute.ts
++++ b/packages/optimizer/src/markovRoute.ts
+@@ -16,6 +16,7 @@ import { foldAlike } from './markovFold.ts';
+ import type { BandInfo, LevelRange } from './markovLevels.ts';
+ import { levelsOf } from './markovLevels.ts';
+ import type { McRarity, McState, ObstacleMasks, StateKey } from './markovState.ts';
++import { hasRuneIn } from './markovState.ts';
+ import {
+   FLAG_JUNK_PREFIX, FLAG_JUNK_SUFFIX, closedOn, decodeState, flaggedTarget, has, markSideOf, popcount, slotsFilled, ownIn,
+ } from './markovState.ts';
+@@ -42,6 +43,8 @@ export interface PolicyNode {
+    * share a family with nothing on the other side. Never counted in `present`, which is target mods.
+    */
+   readonly obstacles?: readonly (readonly string[])[];
++  /** Astrid's Creativity is in it (markovRune.ts). */
++  readonly runeIn?: true;
+   readonly junkPrefixes: number;
+   readonly junkSuffixes: number;
+   /** One of them, on this side, is the Mark of the Abyssal Lord. */
+@@ -216,6 +219,11 @@ export interface RouteTable {
+    * outweigh the plan. It isn't enumerable: a structured clone leaves it behind and still copies the rest.
+    */
+   readonly rivals?: (state: number) => readonly RivalMove[];
++  /**
++   * Every orb there is a use for from a state, each grade by itself and used its cheapest way, the plan's own move among them (it adds nothing): cheapest
++   * first. `rivals` has the best of each other kind, and no other grade of the orb the plan plays. As `rivals`, worked out when asked.
++   */
++  readonly orbs?: (state: number) => readonly RivalMove[];
+   /** One state's move swapped for another, to draw the route that starts with it. */
+   readonly instead?: { readonly at: number; readonly move: RivalMove };
+   /** The mod ids that can fill each position, for naming a state's mods. */
+@@ -277,6 +285,10 @@ export interface LocateInfo {
+   readonly own?: readonly OwnMod[];
+   /** The plan can put the Mark of the Abyssal Lord on: read it as such, not as plain junk. */
+   readonly marks?: true;
++  /** The plan sockets Astrid's Creativity on the way, and has an item with it in under a name of its own (markovRune.ts). */
++  readonly lateRune?: true;
++  /** …or every item of it had the rune in from the start. With neither, one that has it in is none of this plan's: it may hold more. */
++  readonly runeIn?: true;
+   /** The ceiling this craft's locks were left out by (`MarkovOptions.lockCeiling`): "Check my method" rebuilds the same craft with it. */
+   readonly lockCeiling?: number;
+ }
+@@ -435,7 +447,7 @@ function tableReader(t: RouteTable, endsAtRestart: boolean) {
+       junkPrefixes: st.jp, junkSuffixes: st.js, rarity: st.rarity, ...levelsAt(st),
+       ...(closedOn(st.forge) > 0 ? { closed: { prefixes: st.forge!.wp ?? 0, suffixes: st.forge!.ws ?? 0 } } : st.forge ? { fractured: st.forge.fp < 0 ? { mods: [], junkPrefixes: 0, junkSuffixes: 0, brick: true as const }
+         : { mods: named(st.forge.fp), junkPrefixes: st.forge.fjp, junkSuffixes: st.forge.fjs, ...(st.forge.room ? { room: st.forge.room } : {}), ...clearing(st.forge.past) } } : {}),
+-      ...flagFieldsOf(st, t.positions, t.obstacles),
++      ...flagFieldsOf(st, t.positions, t.obstacles), ...(t.locate.lateRune && hasRuneIn(key) ? { runeIn: true as const } : {}),
+       isStart, isGoal, ...(isRestart ? { isRestart: true as const } : {}),
+       depth: depthOf(i), expectedCost: (t.value[i] ?? Infinity) + (swapped?.more ?? 0),
+       ...(action ? { action, actionCost: swapped?.cost ?? t.actCost[i]!, ...((swapped ? swapped.worst : t.others?.has(i)) ? { worst: true as const } : {}) } : {}),
+diff --git a/packages/optimizer/src/markovRune.ts b/packages/optimizer/src/markovRune.ts
+new file mode 100644
+index 0000000..d91327c
+--- /dev/null
++++ b/packages/optimizer/src/markovRune.ts
+@@ -0,0 +1,321 @@
++// Astrid's Creativity, socketed when it's needed (`MarkovOptions.lateRune`): an item holds one crafted modifier, and two once the
++// rune is in. It is socket-bound, so it stays in, and a white base socketed first pays for it on every base that's thrown away.
++//
++// The lattice is built as if the rune were in. Then there are two layers of its states: without it and with it. Without it, every
++// move that would put one crafted modifier too many on is left out, and where one was left out there is one move more: socketing
++// it, to the same item in the other layer. That layer has only what can come of an item it's put into, under the same keys with a
++// "+" at the end, which `decodeState` skips. Starting over goes to an item without it.
++//
++// WHERE THE CRAFT IS SOLVED WITHOUT THE RUNE ALREADY, both layers are made from that lattice instead (`runeOnTop`): an item in it does what it
++// did there, and an essence more. New are the items with two crafted modifiers, and those with an Essence's twin that only the rune leaves room
++// for. Most crafts have few: of 66,000 items with the rune in on a pair of Boots not one was. Built whole again it took as long as the craft had (2027-01-01).
++
++import { isEssenceMod } from '../../engine/src/probability.ts';
++import { ASTRIDS } from '../../engine/src/runes.ts';
++import type { ActionDef, McAction } from './markovActions.ts';
++import type { CompiledAction } from './markovCompile.ts';
++import { createCompiler, redirected, sureMove } from './markovCompile.ts';
++import type { MarkovOptions } from './markovFromItem.ts';
++import type { BuiltLattice } from './markovLattice.ts';
++import { movesFor, prob1 } from './markovLattice.ts';
++import { offerValuer } from './markovOffer.ts';
++import type { McProblem, Refuse } from './markovProblem.ts';
++import { MOVE_BYTES, OUT_OF_ROOM, STATE_BYTES, listBytes, overRoom } from './markovRoom.ts';
++import type { KnownPlan, McSolved } from './markovSolve.ts';
++import type { ForgeTag, McState, StateKey } from './markovState.ts';
++import { bit, closedOn, decodeState, popcount, representative, tagOf, withRuneKey } from './markovState.ts';
++
++const craftedIn = (p: Pick<McProblem, 'list'>): number => p.list.reduce((m, t, i) => (isEssenceMod(representative(t)) ? m | bit(i) : m), 0);
++
++/** Whether any item of this craft could hold one crafted modifier too many for having no rune: if not, it changes nothing. */
++export function couldNeedRune(p: Pick<McProblem, 'list' | 'limits' | 'mark' | 'remover'>): boolean {
++  const places = popcount(craftedIn(p));
++  return places + (p.mark || p.remover ? 1 : 0) > (p.limits.crafted ?? 1) - 1;
++}
++
++/** `l`, built with the rune in, in two layers. `needed` counts the moves that can't be made without it. */
++export function withLateRune(
++  l: BuiltLattice, p: McProblem, price: number, opts: Pick<MarkovOptions, 'room'>, fail: Refuse,
++): { readonly lattice: BuiltLattice; readonly needed: number } | ReturnType<Refuse> {
++  const { N } = l;
++  const positions = craftedIn(p);
++  const cap = (p.limits.crafted ?? 1) - 1;
++  const crafted = Uint8Array.from(l.allStates, (k) => popcount(decodeState(k).present & positions));
++  const needsIt = (i: number, a: CompiledAction): boolean => {
++    const { action } = a.def;
++    if (action.currency !== 'perfect-essence') return false; // a regular Essence and a Contempt are refused beside another crafted modifier, whatever the item may hold
++    // The Mark, and what clears a bone's modifier, leave theirs among the junk, where the state doesn't show it.
++    return action.mark || action.remover ? crafted[i]! >= cap : a.to.some((t) => crafted[t]! > cap);
++  };
++  let needed = 0;
++  const entries: number[] = [];
++  const bare = l.compiled.map((acts, i): CompiledAction[] => {
++    if (crafted[i]! > cap) return []; // there is no such item without the rune
++    const kept = acts.filter((a) => !needsIt(i, a));
++    if (kept.length === acts.length) return acts;
++    needed += acts.length - kept.length;
++    entries.push(i);
++    return kept;
++  });
++  if (needed === 0) return { lattice: l, needed };
++
++  // What can come of an item with it in, each numbered as it's met. Starting over leaves the layer.
++  const at = new Int32Array(N).fill(-1);
++  const order: number[] = [];
++  let bytes = 0;
++  const meet = (i: number): void => { if (at[i]! < 0) { at[i] = N + order.length; order.push(i); } };
++  entries.forEach(meet);
++  for (let d = 0; d < order.length; d++) {
++    for (const a of l.compiled[order[d]!]!) {
++      if (a.isRestart) continue;
++      bytes += MOVE_BYTES + listBytes(a.to.length);
++      a.to.forEach(meet);
++      a.others?.().forEach(meet);
++    }
++  }
++  bytes += order.length * STATE_BYTES;
++  if (overRoom(opts.room, l.bytes + bytes)) return fail(OUT_OF_ROOM, { stoppedEarly: true, outOfRoom: true });
++
++  const there = (to: readonly number[]): number[] => to.map((t) => at[t]!);
++  const action: McAction = { currency: 'socket', rune: ASTRIDS, cost: price };
++  const socket: Omit<ActionDef, 'dist' | 'hands'> = { action, cost: price };
++  const first = [...bare];
++  for (const i of entries) first[i] = [...bare[i]!, sureMove(socket, at[i]!)];
++  const second = order.map((i) => l.compiled[i]!.map((a) => (a.isRestart ? a
++    : redirected(a, there(a.to), a.others && (() => there(a.others!()))))));
++  const compiled = [...first, ...second];
++  const M = compiled.length;
++  const allStates = [...l.allStates, ...order.map((i) => withRuneKey(l.allStates[i]!))];
++  const idxOfState = new Map(l.idxOfState);
++  for (let i = N; i < M; i++) idxOfState.set(allStates[i]!, i);
++  const isGoalIdx = new Uint8Array(M);
++  const finishCost = new Float64Array(M);
++  const goalKeys = new Set<StateKey>();
++  for (let i = 0; i < M; i++) {
++    const from = i < N ? i : order[i - N]!;
++    if (l.isGoalIdx[from] !== 1 || (i < N && crafted[i]! > cap)) continue;
++    isGoalIdx[i] = 1;
++    finishCost[i] = l.finishCost[from]!;
++    goalKeys.add(allStates[i]!);
++  }
++  // The finished item that's drawn: with the rune in where there is none without.
++  const drawn = (key: StateKey): StateKey => (goalKeys.has(key) || !goalKeys.has(withRuneKey(key)) ? key : withRuneKey(key));
++  const canReachPushForward = prob1(M, compiled, isGoalIdx, false);
++  return {
++    needed,
++    lattice: {
++      ...l, late: true, allStates, idxOfState, N: M, compiled, goalKeys, isGoalIdx, finishCost,
++      goalKey: drawn(l.goalKey), magicGoalKey: l.magicGoalKey === undefined ? undefined : drawn(l.magicGoalKey),
++      cheapestAction: Math.min(l.cheapestAction, price), bytes: l.bytes + bytes,
++      canReachPushForward, canReach: l.canRestart ? prob1(M, compiled, isGoalIdx, true) : canReachPushForward,
++    },
++  };
++}
++
++/** A craft solved without the rune, as far as the one with it is built on it. */
++export interface SolvedPlan { readonly problem: McProblem; readonly lattice: BuiltLattice; readonly solved: McSolved; readonly opts: MarkovOptions }
++
++/** Whether `b` is craft `a` again, place by place, on an item that may hold another number of crafted modifiers. Essence twins may come after. */
++export function sameCraft(a: McProblem, b: McProblem): boolean {
++  const n = a.list.length;
++  const told = (p: McProblem): string => JSON.stringify([
++    p.list.slice(0, n).map((t) => [t.mods.map((m) => [m.mod.id, m.minIndex]), t.twin, t.obstacle, t.fractured]), p.classes, p.restartKey, p.level, p.spare,
++    p.goalMasks.map((m) => m & (bit(n) - 1)), p.remover?.mods, p.mark, p.fillers, p.fracturing, p.forgemarkGrades, p.desecratable, p.bloodvials, typeof p.fluxes, p.lockCeiling,
++  ]);
++  return b.list.slice(n).every((t) => t.twin) && told(a) === told(b);
++}
++
++/**
++ * The two layers made from `had`, the craft without the rune, and the plan to start from: what `had` does, with the rune in or not. `p` is that craft
++ * on an item that may hold the rune's crafted modifier too. Undefined where `had` leaves something out that the rune would let it do
++ * (`withLateRune` is then the way).
++ */
++export function runeOnTop(
++  had: SolvedPlan, p: McProblem, price: number, opts: MarkovOptions, fail: Refuse,
++): { readonly lattice: BuiltLattice; readonly needed: number; readonly plan: KnownPlan } | ReturnType<Refuse> | undefined {
++  const { lattice: l, solved } = had;
++  const { N } = l;
++  const from = had.problem.list.length; // the places from here on are new
++  if (p.contempt || opts.fillOnFinish) return undefined;
++  const space = movesFor(p, opts);
++  const { forge, restartOnly } = space;
++  const ONE_JUNK: readonly ForgeTag[] = [{ fp: 0, fjp: 1, fjs: 0 }, { fp: 0, fjp: 0, fjs: 1 }];
++  // An item there is only one of is never locked where no finished item follows. With the rune one may.
++  if (!restartOnly && [...had.problem.list.map((_, i): ForgeTag => ({ fp: bit(i), fjp: 0, fjs: 0 })), ...ONE_JUNK].some((t) => l.strands(t) !== space.strands(t))) return undefined;
++
++  const finishing = new Set<string>();
++  for (const k of l.goalKeys) { const { forge: tag } = decodeState(k); if (tag) finishing.add(tagOf(tag)); }
++  const opened = new Map<string, boolean>();
++  /** Nothing with this fractured could finish, so `had` only starts over from it. With the rune something can. */
++  const isOpened = ({ forge: tag }: McState): boolean => {
++    if (!restartOnly || !tag || tag.fp < 0 || closedOn(tag) > 0) return false;
++    const id = tagOf(tag);
++    if (finishing.has(id)) return false;
++    const known = opened.get(id) ?? !space.strands(tag);
++    opened.set(id, known);
++    return known;
++  };
++  const isFinished = (s: McState): boolean => (s.forge?.fp ?? 0) >= 0 && popcount(s.present & space.carvedMask) <= 1 && p.isGoal(s);
++  /** Every move of an item, as `buildLattice` has them, but for starting over. */
++  const movesAt = (s: McState): ActionDef[] => {
++    const all = (): ActionDef[] => {
++      if (!s.forge) {
++        const locking = space.lockingMoves(s);
++        const safe = restartOnly ? locking : locking.filter((d) => ![...d.dist.keys()].some((k) => { const t = decodeState(k).forge!; return closedOn(t) === 0 && space.strands(t); }));
++        return [...space.actionsOf(s), ...safe, ...(space.vialActions?.(s) ?? []), ...(space.fluxActions?.(s) ?? [])];
++      }
++      if (s.forge.fp < 0 || (restartOnly && closedOn(s.forge) === 0 && space.strands(s.forge))) return [];
++      return [...forge!.classOf(s.forge).actionsOf(s), ...(space.fluxActions?.(s) ?? [])];
++    };
++    return all().filter((d) => d.action.currency !== 'restart');
++  };
++  const addedTo = (s: McState): ActionDef[] => ((s.forge?.fp ?? 0) < 0 ? [] : s.forge ? forge!.classOf(s.forge).addedMoves(s, from) : space.addedMoves(s, from));
++  // Not the white base's own, which only leads back to itself.
++  const isWayBack = (a: CompiledAction): boolean => a.isRestart && a.to.length > 0;
++  const startOver = l.compiled.find((acts) => acts.some(isWayBack))?.find(isWayBack);
++  const again = startOver ? [startOver] : [];
++
++  const giveUpAt = opts.buildMillis === undefined ? Infinity : Date.now() + opts.buildMillis;
++  const isLate = (i: number): boolean => giveUpAt !== Infinity && i % 64 === 0 && Date.now() > giveUpAt;
++  const tooSlow = (): ReturnType<Refuse> => fail('the clock ran out before every move of this craft was worked out', { stoppedEarly: true });
++  const tooBig = (): ReturnType<Refuse> => fail(OUT_OF_ROOM, { stoppedEarly: true, outOfRoom: true });
++
++  // Without it: what `had` does, what a new place adds, and socketing it wherever a move needs that.
++  const first: CompiledAction[][] = [...l.compiled];
++  const keys: StateKey[] = [...l.allStates];
++  const isGoal: number[] = Array.from(l.isGoalIdx);
++  const byName = new Map<StateKey, number>();
++  const whole: number[] = []; // items `had` doesn't know, or never met
++  const known = Uint8Array.from(l.compiled, (acts, i) => (acts.length > 0 || l.isGoalIdx[i] === 1 ? 1 : 0));
++  const inFirst = createCompiler({ get: (key) => {
++    const i = l.idxOfState.get(key);
++    if (i !== undefined) { if (known[i] === 0) { known[i] = 1; whole.push(i); } return i; }
++    let n = byName.get(key);
++    if (n === undefined) { byName.set(key, n = keys.length); keys.push(key); isGoal.push(0); whole.push(n); }
++    return n;
++  } });
++  const added = new Map<number, ActionDef[]>();
++  const shared = Uint8Array.from(l.compiled, (acts) => (acts.length > 0 ? 1 : 0)); // what an item `had` knows does there it does here
++  const sockets: number[] = [];
++  let needed = 0;
++  /** What of these it can do without the rune, and a note of what it can't. */
++  const withoutIt = (i: number, s: McState, defs: readonly ActionDef[]): ActionDef[] => {
++    const can = defs.filter((d) => !space.fillsCrafted(s, d));
++    if (can.length < defs.length) { needed += defs.length - can.length; sockets.push(i); }
++    return can;
++  };
++  for (let i = 0; i < N; i++) {
++    if (shared[i] === 0) continue;
++    if (isLate(i)) return tooSlow();
++    const s = decodeState(keys[i]!);
++    if (isOpened(s)) { shared[i] = 0; whole.push(i); continue; }
++    const more = addedTo(s);
++    if (more.length === 0) continue;
++    added.set(i, more);
++    const can = withoutIt(i, s, more);
++    if (can.length > 0) { inFirst.add(i, keys[i]!, can); first[i] = [...first[i]!, ...inFirst.movesOf(i)]; }
++  }
++  for (let d = 0; d < whole.length; d++) {
++    if (isLate(d)) return tooSlow();
++    const i = whole[d]!;
++    const s = decodeState(keys[i]!);
++    if (isFinished(s)) { isGoal[i] = 1; first[i] = []; continue; }
++    inFirst.add(i, keys[i]!, withoutIt(i, s, movesAt(s)));
++    first[i] = [...inFirst.movesOf(i), ...again];
++  }
++  if (needed === 0) return { lattice: l, needed, plan: { moves: new Int32Array(0), costs: new Float64Array(0) } };
++
++  // With it, each numbered as it's met: the same again, and those moves too. Starting over leads back to an item without.
++  const F = keys.length;
++  const at = new Int32Array(F).fill(-1);
++  const inIt = new Map<StateKey, number>(); // those no item without it is like
++  const like: number[] = [];
++  const meet = (i: number): number => { if (at[i]! < 0) { at[i] = F + like.length; like.push(i); keys.push(keys[i]!); } return at[i]!; };
++  const inSecond = createCompiler({ get: (key) => {
++    const i = l.idxOfState.get(key) ?? byName.get(key);
++    if (i !== undefined) return meet(i);
++    let n = inIt.get(key);
++    if (n === undefined) { inIt.set(key, n = F + like.length); like.push(-1); keys.push(key); }
++    return n;
++  } });
++  const socket: Omit<ActionDef, 'dist' | 'hands'> = { action: { currency: 'socket', rune: ASTRIDS, cost: price }, cost: price };
++  for (const i of sockets) first[i] = [...first[i]!, sureMove(socket, meet(i))];
++  const second: CompiledAction[][] = [];
++  let bytes = 0;
++  for (let d = 0; d < like.length; d++) {
++    if (isLate(d)) return tooSlow();
++    if (d % 1024 === 0) {
++      if (overRoom(opts.room, l.bytes + bytes + inFirst.bytes() + inSecond.bytes())) return tooBig();
++      opts.onProgress?.({ phase: 'actions', done: d, total: Math.max(F, like.length) });
++    }
++    const [i, key] = [like[d]!, keys[F + d]!];
++    if (i >= 0 && isGoal[i] === 1) { isGoal.push(1); second.push([]); continue; }
++    if (i >= 0 && shared[i] === 1) {
++      let [was, now]: (readonly number[])[] = [[], []]; // every Exalt of an item shares one list
++      const moves = l.compiled[i]!.map((a) => {
++        if (a.isRestart) return a;
++        if (a.to !== was) { [was, now] = [a.to, a.to.map(meet)]; bytes += listBytes(now.length); }
++        return redirected(a, now!);
++      });
++      bytes += STATE_BYTES + MOVE_BYTES * moves.length;
++      const more = added.get(i);
++      if (more) { inSecond.add(F + d, key, more); moves.push(...inSecond.movesOf(F + d)); }
++      second.push(moves);
++      isGoal.push(0);
++      continue;
++    }
++    const s = decodeState(key);
++    const isDone = isFinished(s);
++    isGoal.push(isDone ? 1 : 0);
++    if (isDone) { second.push([]); continue; }
++    inSecond.add(F + d, key, movesAt(s));
++    second.push([...inSecond.movesOf(F + d), ...again]);
++  }
++
++  const compiled = [...first, ...second];
++  const M = compiled.length;
++  const allStates = keys.map((key, n) => (n < F ? key : withRuneKey(key)));
++  const idxOfState = new Map(l.idxOfState);
++  for (let n = N; n < M; n++) idxOfState.set(allStates[n]!, n);
++  const isGoalIdx = Uint8Array.from(isGoal);
++  const [made, more] = [inSecond.result(), inFirst.result()];
++  // Everything can start over, and what starts over can finish: `had` does.
++  const canReach = l.canRestart && compiled.every((acts, n) => isGoalIdx[n] === 1 || acts.some((a) => a.isRestart)) ? new Uint8Array(M).fill(1) : prob1(M, compiled, isGoalIdx, l.canRestart);
++  const lattice: BuiltLattice = {
++    ...l, late: true, allStates, idxOfState, N: M, compiled, isGoalIdx, canReach, goalKeys: new Set(allStates.filter((_, n) => isGoalIdx[n] === 1)),
++    finishCost: new Float64Array(M), // `fillOnFinish` is not built on
++    canReachPushForward: canReach, // read only where there is no plan to start from
++    cheapestAction: Math.min(l.cheapestAction, made.cheapestAction, more.cheapestAction, price), widestOffer: Math.max(l.widestOffer, made.widestOffer, more.widestOffer),
++    bytes: l.bytes + bytes + inFirst.bytes() + inSecond.bytes(),
++  };
++  return { lattice, needed, plan: planFrom(had, lattice, (n) => (n < F ? n : like[n - F]!), (i) => i >= 0 && i < N && shared[i] === 1) };
++}
++
++/** What `had` plays is as good a plan with the rune in. An item it doesn't know plays what it can, at what those cost. */
++function planFrom({ lattice: l, solved }: SolvedPlan, { N: M, compiled, isGoalIdx, widestOffer }: BuiltLattice, likeOf: (n: number) => number, isShared: (i: number) => boolean): KnownPlan {
++  const costs = new Float64Array(M).fill(Infinity);
++  const moves = new Int32Array(M).fill(-1);
++  const { valueOf } = offerValuer(costs, widestOffer);
++  const cheapest = (acts: readonly CompiledAction[], worth: (a: CompiledAction) => number): number => {
++    let [k, least] = [-1, Infinity];
++    acts.forEach((a, j) => { const v = worth(a); if (v < least) [k, least] = [j, v]; });
++    return k;
++  };
++  const theirs = solved.moves ?? Int32Array.from(l.compiled, (acts) => cheapest(acts, solved.offers.valueOf));
++  let open: number[] = [];
++  for (let n = 0; n < M; n++) {
++    const i = likeOf(n);
++    if (isGoalIdx[n] === 1) costs[n] = 0;
++    else if (isShared(i) && theirs[i]! >= 0) { costs[n] = solved.V[i]!; moves[n] = theirs[i]!; }
++    else if (compiled[n]!.length > 0) open.push(n);
++  }
++  for (let left = -1; open.length !== left;) {
++    left = open.length;
++    open = open.filter((n) => {
++      const k = cheapest(compiled[n]!, valueOf);
++      if (k >= 0) { costs[n] = valueOf(compiled[n]![k]!); moves[n] = k; }
++      return k < 0;
++    });
++  }
++  return { moves, costs, atMost: costs };
++}
+diff --git a/packages/optimizer/src/markovSeed.ts b/packages/optimizer/src/markovSeed.ts
+index 6e9fde1..60c2ded 100644
+--- a/packages/optimizer/src/markovSeed.ts
++++ b/packages/optimizer/src/markovSeed.ts
+@@ -6,15 +6,18 @@
+ // carved pool exist only where bones do, and the order may differ — so positions are matched on the mod
+ // ids they hold, and a state with one of the extra positions filled has no counterpart either. Every
+ // other state reads the other plan's move at the same present / blocked / junk / rarity.
++//
++// Where the two differ by Astrid's Creativity only (markovRune.ts), a flagged state has its counterpart, and an item with the
++// rune in reads the plan of the same item without it.
+ 
+ import type { McAction } from './markovActions.ts';
+ import type { RouteTable } from './markovRoute.ts';
+ import type { StateKey } from './markovState.ts';
+-import { FLAG_NONE, bit, decodeState, encodeState, forgedKey, has } from './markovState.ts';
++import { FLAG_NONE, bit, decodeState, encodeState, flagTarget, flaggedTarget, forgedKey, has, hasRuneIn, withRuneKey } from './markovState.ts';
+ 
+ /** For each of this solve's states (by index into `keys`), the move `seed` plays there — or undefined. */
+ export function projectPlan(
+-  seed: RouteTable, positions: readonly (readonly string[])[], keys: readonly StateKey[],
++  seed: RouteTable, positions: readonly (readonly string[])[], keys: readonly StateKey[], sameBones = false,
+ ): (i: number) => McAction | undefined {
+   const at = new Map<StateKey, number>(seed.keys.map((k, j) => [k, j]));
+   const name = (ids: readonly string[]): string => [...ids].sort().join(',');
+@@ -31,7 +34,10 @@ export function projectPlan(
+   };
+   return (i) => {
+     const s = decodeState(keys[i]!);
+-    if (s.flagged !== FLAG_NONE) return undefined;
++    if (s.flagged !== FLAG_NONE && !sameBones) return undefined;
++    const on = flaggedTarget(s.flagged);
++    if (on >= 0 && to[on]! < 0) return undefined;
++    const flagged = on < 0 ? s.flagged : flagTarget(to[on]!);
+     const present = remap(s.present);
+     const blocked = remap(s.blocked);
+     if (present === undefined || blocked === undefined) return undefined;
+@@ -39,8 +45,9 @@ export function projectPlan(
+     // move from there may try to remove what is now fractured, and loop (markovForgemark.ts).
+     const fp = s.forge === undefined ? 0 : s.forge.fp < 0 ? undefined : remap(s.forge.fp);
+     if (fp === undefined) return undefined;
+-    const plain = encodeState(present, blocked, s.jp, s.js, FLAG_NONE, s.rarity);
+-    const j = at.get(s.forge === undefined ? plain : forgedKey(plain, { ...s.forge, fp }));
++    const plain = encodeState(present, blocked, s.jp, s.js, flagged, s.rarity);
++    const key = s.forge === undefined ? plain : forgedKey(plain, { ...s.forge, fp });
++    const j = (hasRuneIn(keys[i]!) ? at.get(withRuneKey(key)) : undefined) ?? at.get(key);
+     const a = j === undefined ? -1 : seed.act[j]!;
+     return a < 0 ? undefined : seed.actions[a];
+   };
+diff --git a/packages/optimizer/src/markovSolve.ts b/packages/optimizer/src/markovSolve.ts
+index 7d1584f..65c3b68 100644
+--- a/packages/optimizer/src/markovSolve.ts
++++ b/packages/optimizer/src/markovSolve.ts
+@@ -23,6 +23,8 @@ export interface KnownPlan {
+   readonly moves: Int32Array;
+   /** What is kept of a bone's three offers is read off these, so without them the plan costed is a dearer one. */
+   readonly costs: Float64Array;
++  /** The same, where that is what the plan costs in this very lattice, or more: it is not worked out again. */
++  readonly atMost?: Float64Array;
+ }
+ 
+ export function solveLattice(p: SolveProblem, l: McLattice, opts: MarkovOptions, fail: Refuse, plan?: KnownPlan) {
+@@ -95,7 +97,7 @@ export function solveLattice(p: SolveProblem, l: McLattice, opts: MarkovOptions,
+   if (plan) V.set(plan.costs);
+   // What each action is worth against V as it stands, an offer's keep rule included (markovOffer.ts).
+   const offers = offerValuer(V, widestOffer);
+-  const { keepWeights, valueOf, last } = offers;
++  const { keepWeights, valueOf, scratch, last } = offers;
+   // Checked every CHECK sweeps rather than every sweep: Date.now() in the hot loop is measurable, and
+   // a sweep is short enough that the overshoot is irrelevant next to a multi-second budget.
+   const began = Date.now();
+@@ -199,8 +201,15 @@ export function solveLattice(p: SolveProblem, l: McLattice, opts: MarkovOptions,
+     return false;
+   };
+ 
++  /** The moves it ended on, where policy iteration settled. */
++  let settledOn: Int32Array | undefined;
+   /** Whether V is the whole cost of a plan that finishes: a ceiling, whatever runs out next. */
+   let costed = false as boolean; // set in the function below, which the type checker does not follow
++  /**
++   * The last plan costed, and what of it stands, because the next differs from it in few places. Kept only where the rune is in play (markovRune.ts), whose
++   * lattice is twice the size: of two moves that are worth the same it can end on the other one, and a craft without the rune is to have the plan it had.
++   */
++  let costing: { readonly pol: Int32Array; readonly to: (readonly number[])[]; readonly prob: Float64Array[]; readonly cost: Float64Array; readonly isTerm: Uint8Array; readonly c: Float64Array; readonly q: Float64Array } | undefined;
+   /**
+    * Cost a FIXED policy exactly, in closed form, instead of iterating a chain that barely contracts.
+    *
+@@ -239,19 +248,39 @@ export function solveLattice(p: SolveProblem, l: McLattice, opts: MarkovOptions,
+    * affairs — an improper policy has infinite value — and the caller must not read V after it.
+    */
+   const evaluateClosedForm = (pol: Int32Array, evalCap?: number, hurry?: Hurry): boolean => {
++    const was = costing;
++    costing = undefined; // until this one is done
+     // Frozen realized weights per state, against V as it stands right now.
+-    const wTo: (readonly number[])[] = new Array<readonly number[]>(N);
+-    const wPr: Float64Array[] = new Array<Float64Array>(N);
+-    const moveCost = new Float64Array(N); // an Echoes omen's expected spend is in it, frozen with the weights
+-    const isTerm = new Uint8Array(N);   // goal or "policy restarts here" — the chain stops
+-    const cOf = new Float64Array(N);
+-    const qOf = new Float64Array(N);
++    const wTo = was?.to ?? new Array<readonly number[]>(N);
++    const wPr = was?.prob ?? new Array<Float64Array>(N);
++    const moveCost = was?.cost ?? new Float64Array(N); // an Echoes omen's expected spend is in it, frozen with the weights
++    const isTerm = was?.isTerm ?? new Uint8Array(N);   // goal or "policy restarts here" — the chain stops
++    const cOf = was?.c ?? new Float64Array(N);
++    const qOf = was?.q ?? new Float64Array(N);
++    const changed = was && new Uint8Array(N);
+ 
+     for (let i = 0; i < N; i++) {
++      const k = pol[i]!;
++      if (changed) {
++        if (k === was.pol[i] && (isTerm[i] === 1 || !compiled[i]![k]!.hands)) continue;
++        if (k === was.pol[i]) {
++          const a = compiled[i]![k]!;
++          const w = scratch.subarray(0, a.to.length);
++          keepWeights(a, w);
++          const spent = a.cost + (last.throw > 0 ? last.throw * a.rerollCost : 0);
++          const had = wPr[i]!;
++          // Two offers that come to the same swap places with every costing, for nothing: the ranking it had then stands.
++          let [then, now] = [moveCost[i]!, spent];
++          for (let j = 0; j < w.length; j++) { const v = V[a.to[j]!]!; if (had[j]! > 0) then += had[j]! * v; if (w[j]! > 0) now += w[j]! * v; }
++          if (!isCheaper(now, then)) continue;
++          changed[i] = 1; wPr[i] = w.slice(); moveCost[i] = spent;
++          continue;
++        }
++        changed[i] = 1; isTerm[i] = 0; cOf[i] = 0; qOf[i] = 0;
++      }
+       // A goal ends the chain having cost what finishing there costs; a dead end ends it at nothing.
+       if (isGoalIdx[i] === 1) { isTerm[i] = 1; cOf[i] = finishCost[i]!; continue; }
+       if (canReach[i] !== 1) { isTerm[i] = 1; continue; }
+-      const k = pol[i]!;
+       // A state the policy has no move for is NOT a free exit: nothing finishes from it, so it costs
+       // Infinity. Read as 0 it let an improper policy quote a craft at nothing, as an "upper bound"
+       // (TODO 24: a tablet with Chaos and Annul both excluded came back at 0 ex). Since the stuck start
+@@ -273,10 +302,11 @@ export function solveLattice(p: SolveProblem, l: McLattice, opts: MarkovOptions,
+     // Loop by loop, each solved outright (markovChain.ts). Sweeping the whole chain until it stopped moving was 86% of a
+     // five-modifier Amulet's solve, and could look settled while it was not: a tablet's four rarest modifiers flipped
+     // between two plans forever (598M ↔ 324M ex). `evalCap` and `maxIters` only bind on a loop too large for that.
+-    const settled = solveChain({ n: N, isTerm, to: wTo, prob: wPr, cost: moveCost }, cOf, qOf, {
++    const settled = solveChain({ n: N, isTerm, to: wTo, prob: wPr, cost: moveCost, ...(changed ? { changed } : {}) }, cOf, qOf, {
+       tol, sweeps: Math.min(evalCap ?? maxIters, maxIters), late, hurry,
+     });
+     if (!settled) return false;
++    if (l.late && !hurry?.used) costing = { pol: pol.slice(), to: wTo, prob: wPr, cost: moveCost, isTerm, c: cOf, q: qOf };
+ 
+     const si = idxOfState.get(restartKey)!;
+     const qs = qOf[si]!;
+@@ -461,7 +491,7 @@ export function solveLattice(p: SolveProblem, l: McLattice, opts: MarkovOptions,
+       }
+       // The certificate. Not "the numbers stopped moving" — no action anywhere improves on the policy, nor does re-ranking
+       // what a Desecration offers, which for a finite MDP means this is the optimal policy exactly.
+-      if (round > 0 && changed === 0 && settled && !hurried) return true;
++      if (round > 0 && changed === 0 && settled && !hurried) { settledOn = pol; return true; }
+       const landing = hurried && moved === 0;
+       if (landing) hurrying = false;
+       // Only without a start over: with one the loops are small and a costing is as quick as the sweeps.
+@@ -513,7 +543,7 @@ export function solveLattice(p: SolveProblem, l: McLattice, opts: MarkovOptions,
+   /** The guessed policy, with another solve's plan wherever it has a move this lattice can play. */
+   const seededPolicy = (seed: RouteTable): Int32Array => {
+     const pol = heuristicPolicy();
+-    const moveAt = projectPlan(seed, list.map(idsOf), allStates);
++    const moveAt = projectPlan(seed, list.map(idsOf), allStates, opts.lateRune !== undefined);
+     for (let i = 0; i < N; i++) {
+       if (isGoalIdx[i] === 1 || canReach[i] !== 1) continue;
+       const m = moveAt(i);
+@@ -607,7 +637,7 @@ export function solveLattice(p: SolveProblem, l: McLattice, opts: MarkovOptions,
+   emitSolve(1000);
+   }
+ 
+-  return { V, converged, bound, offers };
++  return { V, converged, bound, offers, moves: settledOn as Int32Array | undefined };
+ }
+ 
+ export type McSolved = Exclude<ReturnType<typeof solveLattice>, { answer: unknown }>;
+diff --git a/packages/optimizer/src/markovState.ts b/packages/optimizer/src/markovState.ts
+index 8ab6d3c..fd0188c 100644
+--- a/packages/optimizer/src/markovState.ts
++++ b/packages/optimizer/src/markovState.ts
+@@ -243,6 +243,11 @@ export const forgedKey = (base: StateKey, tag: ForgeTag): StateKey =>
+ export const BRICK_TAG: ForgeTag = { fp: -1, fjp: 0, fjs: 0 };
+ export const isBrick = (s: McState): boolean => s.forge !== undefined && s.forge.fp < 0;
+ 
++/** What the key of an item with Astrid's Creativity in ends with, in a lattice that tells those apart (markovRune.ts). `decodeState` skips it. */
++const RUNE_IN = '+';
++export const withRuneKey = (k: StateKey): StateKey => `${k}${RUNE_IN}` as StateKey;
++export const hasRuneIn = (k: StateKey): boolean => k.endsWith(RUNE_IN);
++
+ /** The forge suffix a key carries, as its tag string (`f3.1.0`), or '' on an unforged key. */
+ export const forgeSuffixOf = (k: StateKey): string => {
+   const i = k.indexOf(':f');
+diff --git a/src/lib/engine.ts b/src/lib/engine.ts
+index 49f7362..160915c 100644
+--- a/src/lib/engine.ts
++++ b/src/lib/engine.ts
+@@ -12,7 +12,7 @@ import { indexPatch, type BasesFile, type ModsFile } from '../../packages/engine
+ import { resolveMod } from '../../packages/engine/src/pool.ts';
+ import { assumedWeightsFor } from '../../packages/engine/src/assumedWeights.ts';
+ import { runeOpportunity } from '../../packages/engine/src/runeConvert.ts';
+-import { withRunes, usesAssumedPool } from '../../packages/engine/src/runes.ts';
++import { ASTRIDS, withRunes, usesAssumedPool } from '../../packages/engine/src/runes.ts';
+ import type { RuneOpportunity } from '../../packages/engine/src/runeConvert.ts';
+ import type { ItemState, Mod, PatchData } from '../../packages/engine/src/types.ts';
+ import { TABLET_CATEGORY } from '../../packages/engine/src/types.ts';
+@@ -40,7 +40,8 @@ import { asHeld, looseTwins } from './heldTwins.ts';
+ import { offerWins, perfectOffer, withPerfectOffer, worthOffering } from './perfectOffer.ts';
+ import { limitsOf } from '../../packages/engine/src/item.ts';
+ import type { TierTarget } from '../../packages/optimizer/src/optimize.ts';
+-import { markovFromItem, type MarkovOptions } from '../../packages/optimizer/src/markovFromItem.ts';
++import { markovFromItem, runeFromPlan, type MarkovOptions, type MarkovResult } from '../../packages/optimizer/src/markovFromItem.ts';
++import { lockCeilingOf } from '../../packages/optimizer/src/markovLockFree.ts';
+ import { markovNarrowed } from '../../packages/optimizer/src/markovNarrowed.ts';
+ import { BUILD_MILLIS, boneFreeCraft, markovBoneFreeFirst, type BoneFreeOptions } from '../../packages/optimizer/src/markovBoneFree.ts';
+ import { slotIndexGroups } from '../../packages/optimizer/src/slots.ts';
+@@ -61,7 +62,7 @@ import {
+ import type {
+   EngineBase, EngineMod, EngineBaseMods, EngineResult, TargetInput,
+   ExistingItem, CurrencyAction, AltTargetInput, EngineAlternatives, EngineMarkovResult,
+-  EnginePriceBasis, RuneChoice, EngineMethodBest, EngineMethodResult, EngineWholePlan, EngineFirstMoves,
++  EnginePriceBasis, LateRune, LateRuneOptions, RuneChoice, EngineMethodBest, EngineMethodResult, EngineWholePlan, EngineFirstMoves,
+ } from './engineTypes.ts';
+ import {
+   prettyName, toEngineMod, toTierTargets, toAltTargets, buildItemState, addBlockedReason, removeBlockedReason, withoutMod,
+@@ -380,7 +381,7 @@ export function optimizeItem(
+  * the mod and the rule instead of speaking for every essence craft at once.
+  */
+ export function optimizeItemMarkov(
+-  eng: Engine, item: ExistingItem, wanted: readonly TargetInput[], asked: MarkovOptions = {},
++  eng: Engine, item: ExistingItem, wanted: readonly TargetInput[], asked: MarkovOptions & LateRuneOptions = {},
+   /** A from-white craft whose bones are optional is solved without them first, on this clock of its own,
+    *  and that plan seeds the solve with them — or answers as a ceiling (`markovBoneFree.ts`); a big one is
+    *  built up from smaller crafts first, reporting through `smaller` (`markovBuildUp.ts`). Absent ⇒ the
+@@ -389,8 +390,94 @@ export function optimizeItemMarkov(
+   /** Also count what the plan uses (`EngineMarkovResult.uses`). Off ⇒ the result is what it always was. */
+   countUses = false,
+ ): EngineMarkovResult {
++  const { lateRune: offered, ...options } = asked;
++  const lateRune = item.runes?.includes(ASTRIDS) ? undefined : offered; // an item has one of it, and this one starts with it in
++  const { solved, late } = solvedWith(eng, item, wanted, options, withoutBones, lateRune);
++  const { shown, twinsUntried } = solved;
++  const res = lateRune && solved.res.playOut ? { ...solved.res, replay: solved.res.playOut() } : solved.res;
++  // Read off the plan the result already carries — no second solve — and only where there is one: an
++  // exact solve, or a ceiling whose plan was checked to finish (`routes`). Priced on the sheet the solve
++  // resolved for this base, since a bone's price is the base's.
++  const uses = countUses && res.routes ? markovUses(res.routes, pricesForBase(eng.prices, solved.state.base)) : undefined;
++  const mapped = mapMarkov(eng.data, res, usesAssumedPool(item.runes ?? []), shown, uses);
++  return { ...mapped, ...(twinsUntried ? { twinsUntried: true as const } : {}), ...(late ? { lateRune: late } : {}) };
++}
++
++/** One craft solved: its plan, the item it starts from, and its targets for naming what the plan holds. */
++interface SolvedMarkov { readonly built?: MarkovResult['built']; readonly res: MarkovResult; readonly state: ItemState; readonly shown: readonly TargetInput[]; readonly twinsUntried: boolean }
++
++/** Whether its plan ever sockets Astrid's Creativity. One that may need not. */
++const socketsIt = ({ res }: SolvedMarkov): boolean => res.nodes.some((n) => n.action?.currency === 'socket');
++
++/** One craft solved, and what Astrid's Creativity came to where that was asked. */
++function solvedWith(
++  eng: Engine, item: ExistingItem, wanted: readonly TargetInput[], options: MarkovOptions, withoutBones: BoneFreeOptions | undefined, lateRune: LateRuneOptions['lateRune'],
++): { readonly solved: SolvedMarkov; readonly late?: LateRune } {
++  if (!lateRune) return { solved: solveMarkov(eng, item, wanted, options, withoutBones) };
++  const later: MarkovOptions = { ...options, playLater: true };
++  if (lateRune.only) {
++    const solved = solveMarkov(eng, item, wanted, { ...later, lateRune: { price: lateRune.price, orNothing: true } }, withoutBones, true);
++    return { solved, late: { used: socketsIt(solved) } };
++  }
++  return withRune(eng, item, wanted, options, lateRune, solveMarkov(eng, item, wanted, { ...later, keepBuilt: true }, withoutBones), withoutBones);
++}
++
++/**
++ * The same craft with Astrid's Creativity socketed when it's needed (markovRune.ts), against the plan without (`bare`): which of the two is the
++ * answer, and what the other costs. Solved once, from the plan without it. Where there is none (two crafted modifiers wanted, and nothing else
++ * allows that) the rune is the only way, and the craft is solved the way any other is.
++ */
++function withRune(
++  eng: Engine, item: ExistingItem, wanted: readonly TargetInput[], options: MarkovOptions, lateRune: NonNullable<LateRuneOptions['lateRune']>,
++  bare: SolvedMarkov, withoutBones: BoneFreeOptions | undefined,
++): { readonly solved: SolvedMarkov; readonly late: LateRune } {
+   const { data, prices } = eng;
+-  const state = buildItemState(data, item);
++  const without = bare.res;
++  const opts: MarkovOptions = { ...options, playLater: true, lateRune: { price: lateRune.price } };
++  if (!without.feasible) {
++    if (without.stoppedEarly) return { solved: bare, late: { used: false, untried: true } };
++    const only = solveMarkov(eng, item, wanted, opts, withoutBones, true);
++    return { solved: only, late: { used: socketsIt(only) } }; // what it says of a craft it can't make, or had no time for, is what there is to say
++  }
++  // Out of time already: with more to build and solve it would be again.
++  if (without.bound !== 'exact' || !without.routes) return { solved: bare, late: { used: false, untried: true } };
++  const state = runeReady(bare.state);
++  const targets = asHeld(data, item, wanted);
++  const twins = twinsFor(data, state, toTierTargets(data, targets), buyable(data, prices, opts.policy));
++  const offer = perfectOffer(data, prices, state, twins, opts.policy);
++  const tiers = offer && worthOffering(offer, without) ? offer.tiers : twins;
++  const gear = asGear(state, opts);
++  const told = (moves: number): Pick<MarkovOptions, 'onProgress'> => (gear.onProgress
++    ? { onProgress: (p) => { gear.onProgress!({ phase: 'rune', done: p.phase === 'actions' ? moves * p.done / p.total : moves + (1 - moves) * p.done / p.total, total: 1 }); } } : {});
++  const wholly = () => {
++    const lockCeiling = lockCeilingOf(without, opts.restartCost);
++    const res = markovFromItem(data, prices, state, tiers, {
++      ...gear, lateRune: { price: lateRune.price, orNothing: true }, seedFrom: without.routes, ...(lockCeiling === undefined ? {} : { lockCeiling }), ...told(0.8),
++    });
++    return { needed: res.runeMoves ?? 1, cost: res.expectedCost, bound: res.bound, read: () => res };
++  };
++  const { maxMillis, buildMillis } = gear;
++  const made = (bare.built && runeFromPlan(data, prices, bare.built, state, tiers, lateRune.price,
++    { ...(maxMillis === undefined ? {} : { maxMillis }), ...(buildMillis === undefined ? {} : { buildMillis }), ...told(0.4) })) ?? wholly();
++  if (made.needed === 0) return { solved: bare, late: { used: false } };
++  if (!Number.isFinite(made.cost) || made.bound !== 'exact') return { solved: bare, late: { used: false, untried: true } };
++  const paid = opts.restartCost ?? 0;
++  if (made.cost + paid > (1 - lateRune.worth) * (without.expectedCost + paid)) return { solved: bare, late: { used: false, other: made.cost } };
++  return { solved: { res: made.read(), state, shown: shownAs(targets, tiers), twinsUntried: false }, late: { used: true, other: without.expectedCost, ...(lateRune.both ? { without: mapMarkov(data, without, false, bare.shown) } : {}) } };
++}
++
++/** An item that may hold the two crafted modifiers Astrid's Creativity allows, before it's in. */
++const runeReady = (state: ItemState): ItemState => {
++  const { runeIn: _in, ...rest } = state;
++  return { ...rest, base: withRunes(state.base, [ASTRIDS]) };
++};
++
++function solveMarkov(
++  eng: Engine, item: ExistingItem, wanted: readonly TargetInput[], asked: MarkovOptions, withoutBones: BoneFreeOptions | undefined, lateRune = false,
++): SolvedMarkov {
++  const { data, prices } = eng;
++  const built = buildItemState(data, item);
++  const state = lateRune ? runeReady(built) : built;
+   const gear = asGear(state, asked);
+   // An item there is only one of falls back on smaller crafts (below), so its own building is not waited for without end.
+   const opts = gear.restartCost === undefined && gear.maxMillis !== undefined && gear.buildMillis === undefined
+@@ -420,30 +507,31 @@ export function optimizeItemMarkov(
+   }
+   // A wanted modifier a Perfect Essence gives (perfectOffer.ts): only where the craft costs enough for one to pay.
+   let played = tiers;
++  let ground = res.built;
+   const offer = perfectOffer(data, prices, state, tiers, opts.policy);
+   if (offer && worthOffering(offer, res)) {
+     const offered = solve(offer.tiers);
++    ground = offered.built ?? ground; // with the rune in it is offered again
+     if (offerWins(offered, res)) { res = offered; played = offer.tiers; twinsUntried = false; }
+   }
+   // An item there is only one of, and no number still: what smaller crafts that finish it cost (markovNarrowed.ts).
+   res = markovNarrowed(data, prices, state, named, opts, res);
++  return { ...(ground ? { built: ground } : {}), res, state, shown: shownAs(targets, played), twinsUntried };
++}
++
++/** The targets as asked, with what stands in for one of them. */
++function shownAs(targets: readonly TargetInput[], played: readonly TierTarget[]): readonly TargetInput[] {
+   // `targets` is handed on so every position can carry the tier it was ASKED at. It is the UI-shaped
+   // list, which is the only place `tierDisplay` survives — `toTierTargets` converts it to the engine's
+   // worst-first index on the way in, and the graph needs it back the way the player wrote it. A twin
+   // stands in for the target in its slot, so it reads at that target's tier: a Greater Essence of
+   // Insulation in a Fire Resistance T3 slot is shown as T3, not as the essence's own level.
+-  const shown = [...targets, ...played.flatMap((t) => {
++  return [...targets, ...played.flatMap((t) => {
+     if (!t.essenceTwin) return [];
+     const named = played.findIndex((x) => !x.essenceTwin && x.slot === t.slot);
+     const tierDisplay = targets[named]?.tierDisplay;
+     return tierDisplay === undefined ? [] : [{ modId: t.modId, tierDisplay }];
+   })];
+-  // Read off the plan the result already carries — no second solve — and only where there is one: an
+-  // exact solve, or a ceiling whose plan was checked to finish (`routes`). Priced on the sheet the solve
+-  // resolved for this base, since a bone's price is the base's.
+-  const uses = countUses && res.routes ? markovUses(res.routes, pricesForBase(prices, state.base)) : undefined;
+-  const mapped = mapMarkov(data, res, usesAssumedPool(item.runes ?? []), shown, uses);
+-  return twinsUntried ? { ...mapped, twinsUntried: true } : mapped;
+ }
+ 
+ /**
+diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
+index c6b5361..99b304f 100644
+--- a/src/lib/engineMap.ts
++++ b/src/lib/engineMap.ts
+@@ -5,7 +5,7 @@
+ import { excluded, familiesOf, resolveMod, familyAvailable } from '../../packages/engine/src/pool.ts';
+ import { limitsOf, sideLimit, withRoom } from '../../packages/engine/src/item.ts';
+ import { isEssenceMod } from '../../packages/engine/src/probability.ts';
+-import { withRunes } from '../../packages/engine/src/runes.ts';
++import { ASTRIDS, RUNE_BY_ID, withRunes } from '../../packages/engine/src/runes.ts';
+ import { gameTierName } from '../../packages/engine/src/tierFit.ts';
+ import type { PatchData, ItemState, PlacedMod, CurrencyTier, ForgemarkMaterial, Mod, Throwaway } from '../../packages/engine/src/types.ts';
+ import type { PlanStep } from '../../packages/engine/src/plan.ts';
+@@ -242,7 +242,7 @@ export function buildItemState(data: PatchData, item: ExistingItem): ItemState {
+   const suffixes = place(item.suffixes);
+   // Gates the Omen of Light annul: it needs something flagged to remove.
+   const desecrated = [...prefixes, ...suffixes].some((m) => m.desecrated === true);
+-  const state = { base, level: item.level, rarity: item.rarity, prefixes, suffixes };
++  const state = { base, level: item.level, rarity: item.rarity, prefixes, suffixes, ...(item.runes?.includes(ASTRIDS) ? { runeIn: true as const } : {}) };
+   return desecrated ? { ...state, desecrated: true } : state;
+ }
+ 
+@@ -497,6 +497,7 @@ export function actionLabel(data: PatchData, action: McAction): string {
+   // Not a currency: abandoning the craft and buying another base. Named for what the player does, not
+   // for what it costs — "Restart" beside a 0ex price would read as a bug rather than as a free reroll.
+   if (action.currency === 'restart') return 'Start over with a new base';
++  if (action.currency === 'socket') return `Socket ${RUNE_BY_ID.get(action.rune)?.name ?? action.rune}`;
+   if (action.currency === 'perfect-essence') {
+     // The essence-cycle remover: bought by its item name ("Runic Alloy"), played to take the desecrated mod
+     // off a full side — its own mod is junk, so the label never says it aims for it.
+@@ -717,6 +718,7 @@ function mapNode(
+     blocked: nd.blocked.map(position),
+     ...(nd.obstacles ? { obstacles: nd.obstacles.map(position) } : {}),
+     ...(nd.closed ? { closed: nd.closed } : {}),
++    ...(nd.runeIn ? { runeIn: nd.runeIn } : {}),
+     junkPrefixes: nd.junkPrefixes,
+     junkSuffixes: nd.junkSuffixes,
+     rarity: nd.rarity,
+diff --git a/src/lib/engineTypes.ts b/src/lib/engineTypes.ts
+index 0c3d0bb..aff54b0 100644
+--- a/src/lib/engineTypes.ts
++++ b/src/lib/engineTypes.ts
+@@ -374,6 +374,8 @@ export interface EnginePolicyNode {
+   readonly obstacles?: readonly PolicyMod[];
+   /** Closed Forgemarks on each side. */
+   readonly closed?: { readonly prefixes: number; readonly suffixes: number };
++  /** Astrid's Creativity is in it, on a plan that sockets it on the way. */
++  readonly runeIn?: true;
+   readonly junkPrefixes: number;
+   readonly junkSuffixes: number;
+   /** What a plan with the Omen of Whittling remembers of the levels on the item (`PolicyNode.levels`). */
+@@ -501,6 +503,31 @@ export interface EnginePlace {
+   readonly another?: string;
+ }
+ 
++/** Astrid's Creativity may be socketed on the way, where the craft is cheaper for it by enough (`optimizeItemMarkov`). */
++export interface LateRuneOptions {
++  readonly lateRune?: {
++    /** What one costs. */
++    readonly price: number;
++    /** The share of the whole cost it has to save to be used, because what else could go in the socket is worth something too. */
++    readonly worth: number;
++    /** Only the plan that may use it, and none where no move needs it, for a caller that weighs the two itself: `used` says whether it does. `worth` counts for nothing. */
++    readonly only?: true;
++    /** Hand back the plan that goes without it too (`LateRune.without`), for a caller whose prices aren't what he pays: it works out what that costs itself. */
++    readonly both?: true;
++  };
++}
++
++/** Whether the plan uses it, and what the best plan of the other sort costs. */
++export interface LateRune {
++  readonly used: boolean;
++  /** Not there where a craft can't be made the other way, or no move of it needs the rune. */
++  readonly other?: number;
++  /** The plan without it, where this one uses it and `both` asked. */
++  readonly without?: EngineMarkovResult;
++  /** The solve with it ran out of time or room: what it would save isn't known. */
++  readonly untried?: true;
++}
++
+ export interface EngineMarkovResult {
+   /** False when the MDP doesn't model this target (e.g. a perfect-essence/desecrate mod) — use the frontier. */
+   readonly applicable: boolean;
+@@ -523,6 +550,8 @@ export interface EngineMarkovResult {
+   readonly places?: readonly EnginePlace[];
+   /** The best plan for the craft exactly as asked: whether an essence that gives a wanted mod at another tier makes it cheaper was not settled. See optimizeItemMarkov. */
+   readonly twinsUntried?: true;
++  /** What Astrid's Creativity comes to, where `MarkovOptions.lateRune` asked. See LateRune. */
++  readonly lateRune?: LateRune;
+   /** What the plan makes of Fluxes. See MarkovResult.fluxes. */
+   readonly fluxes?: FluxUse;
+   /** What clears a desecrated modifier, by side. See MarkovResult.clearing. */
+diff --git a/src/lib/solve.ts b/src/lib/solve.ts
+index 8ddb7dd..fd9e33c 100644
+--- a/src/lib/solve.ts
++++ b/src/lib/solve.ts
+@@ -16,7 +16,7 @@ import {
+ } from './engine.ts';
+ import type {
+   AltTargetInput, EngineAlternatives, EngineMarkovResult, EngineMethodBest, EngineMethodResult, EnginePriceBasis,
+-  EngineFirstMoves, EngineResult, EngineWholePlan, ExistingItem, Method, TargetInput,
++  EngineFirstMoves, EngineResult, EngineWholePlan, ExistingItem, LateRuneOptions, Method, TargetInput,
+ } from './engineTypes.ts';
+ import { buildItemState } from './engineMap.ts';
+ import { FOUND_BASE_WEIGHT, FOUND_PRICES } from '../../packages/optimizer/src/foundPrices.ts';
+@@ -70,6 +70,8 @@ interface ExcludingRequest {
+    * beside a model built with them would be two answers to different questions.
+    */
+   readonly runes?: readonly string[];
++  /** Astrid's Creativity may be socketed on the way (`LateRuneOptions`). Then it isn't among `runes`, which are in from the start. Only the true-cost model knows it. */
++  readonly lateRune?: LateRuneOptions['lateRune'];
+   /**
+    * Positions on the finished item the player said they don't care about — one count per side
+    * (`Spare`, packages/optimizer/src/slots.ts). A plain object of two numbers, so the worker message
+@@ -271,8 +273,8 @@ function within(span: Span, done: number, total: number): number {
+  * one that ran out (`narrowed`) take what is left of it, wherever it stopped.
+  */
+ const MDP_SPAN: Record<'costed' | 'swept', Record<MarkovProgress['phase'], Span>> = {
+-  costed: { actions: [0, 0.8], solve: [0.8, 1], omen: [1, 1], narrowed: [0, 1] },
+-  swept: { actions: [0, 0.2], solve: [0.2, 1], omen: [1, 1], narrowed: [0, 1] },
++  costed: { actions: [0, 0.8], solve: [0.8, 1], omen: [1, 1], narrowed: [0, 1], rune: [1, 1] },
++  swept: { actions: [0, 0.2], solve: [0.2, 1], omen: [1, 1], narrowed: [0, 1], rune: [1, 1] },
+ };
+ 
+ /**
+@@ -376,8 +378,12 @@ const BEFORE_NARROWED = 0.85;
+ /** The share of the bar before the second pass, where there is one. */
+ const BEFORE_OMEN = 0.8;
+ 
+-/** Map the MDP's raw counts onto one monotone 0–1 fraction. `omened`: the Omen of Whittling's pass comes last. */
+-export function toFraction(p: MarkovProgress, how: 'costed' | 'swept' = 'costed', omened = false): number {
++/** …and before the whole craft is solved again with Astrid's Creativity. */
++const BEFORE_RUNE = 0.55;
++
++/** Map the MDP's raw counts onto one monotone 0–1 fraction. `omened`: the Omen of Whittling's pass comes last. `runed`: one more solve after that. */
++export function toFraction(p: MarkovProgress, how: 'costed' | 'swept' = 'costed', omened = false, runed = false): number {
++  if (runed) return p.phase === 'rune' ? within([BEFORE_RUNE, 1], p.done, p.total) : BEFORE_RUNE * toFraction(p, how, omened);
+   if (!omened || p.phase === 'narrowed') return within(MDP_SPAN[how][p.phase], p.done, p.total);
+   return p.phase === 'omen' ? within([BEFORE_OMEN, 1], p.done, p.total) : BEFORE_OMEN * within(MDP_SPAN[how][p.phase], p.done, p.total);
+ }
+@@ -529,13 +535,13 @@ export function runSolve(loaded: Engine, req: SolveRequest, onProgress?: (p: Sol
+     let furthest = 0;
+     let stoppedAt: number | undefined;
+     const own = again ? 1 : BEFORE_NARROWED;
+-    const stage = (from: number, to: number, omened = false) => (p: MarkovProgress): void => {
+-      const f = toFraction(p, again ? 'costed' : 'swept', omened);
++    const stage = (from: number, to: number, omened = false, runed = false) => (p: MarkovProgress): void => {
++      const f = toFraction(p, again ? 'costed' : 'swept', omened, runed);
+       if (p.phase === 'narrowed') stoppedAt ??= furthest; // where the craft itself ran out: early, or on its clock
+       furthest = stoppedAt === undefined ? Math.max(furthest, (from + (to - from) * f) * own) : stoppedAt + (to - stoppedAt) * f;
+       onProgress?.({ phase: p.phase, fraction: within(mdpSpan, furthest, 1) });
+     };
+-    const mdpReport = onProgress ? { onProgress: stage(again ? 0.3 : 0, 1, playsWhittling(eng, req.item.baseId, policy)) } : {};
++    const mdpReport = onProgress ? { onProgress: stage(again ? 0.3 : 0, 1, playsWhittling(eng, req.item.baseId, policy), req.lateRune !== undefined) } : {};
+     const playOut = req.playOut ? { replay: {
+       ...(req.playOver ? { overCosts: req.playOver } : {}), ...(req.playWhen ? { when: req.playWhen } : {}),
+       ...plays, seed: 1, watch: [],
+@@ -544,7 +550,7 @@ export function runSolve(loaded: Engine, req: SolveRequest, onProgress?: (p: Sol
+     // …and the whole solved policy, so Craft along can follow the plan move by move from the item you hold
+     // without another solve (exact solves only — the solver attaches it to nothing else).
+     const mdpOpts = spared(withSweepLimit(withPolicy({
+-      ...mdpReport, ...playOut, keepRoutes: true, ...(again ? { restartCost: req.another } : {}),
++      ...mdpReport, ...playOut, keepRoutes: true, ...(req.lateRune ? { lateRune: req.lateRune } : {}), ...(again ? { restartCost: req.another } : {}),
+     })));
+     const remaining = clockLeft();
+     // Without bones first, and built up from smaller crafts, on the clocks a white base's craft gets: a held
+@@ -661,7 +667,7 @@ export function runSolve(loaded: Engine, req: SolveRequest, onProgress?: (p: Sol
+   const omened = playsWhittling(sheet, mdpItem.baseId, policy);
+   const report = (phase: SolvePhase, span: Span, pr: MarkovProgress, last = false): void => {
+     lastPhase = phase;
+-    onProgress?.({ phase, fraction: within(span, toFraction(pr, fromWhite || req.rebuyable ? 'costed' : 'swept', last && omened), 1) });
++    onProgress?.({ phase, fraction: within(span, toFraction(pr, fromWhite || req.rebuyable ? 'costed' : 'swept', last && omened, last && req.lateRune !== undefined), 1) });
+   };
+   const mdpClock = clockLeft();
+   // What is left of the longer clock, counted from the same start as `mdpClock` (the budget search, if
+@@ -682,6 +688,7 @@ export function runSolve(loaded: Engine, req: SolveRequest, onProgress?: (p: Sol
+     // item's craft needs as much as a white base's. Only a white base (or a rebuyable item) can restart.
+     ...(fromWhite || req.rebuyable ? { restartCost: Math.max(0, baseCost - missSells) } : {}),
+     keepRoutes: true,
++    ...(req.lateRune ? { lateRune: req.lateRune } : {}),
+     ...(req.fillOnFinish ? { fillOnFinish: true } : {}),
+     ...(req.smallLattice ? { heuristicSeed: true } : {}),
+     ...(mdpClock === undefined ? {} : { maxMillis: mdpClock }),

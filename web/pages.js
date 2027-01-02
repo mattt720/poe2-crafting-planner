@@ -60,7 +60,7 @@ const LEVEL = 'The item level of the bases you use.\nOn a lower one the best tie
 const whiteLevel = ({ levels, link }, send) => { const [name, says] = levels ? [`Find ${levels}`, 'On these, what you want is as easy to get as on yours, or easier.'] : ['Find one', 'The same can roll at every item level.']; return link ? el('button', { type: 'button', class: 'edit level', tip: `${says}\nClick to look for a white one on trade.`, on: { click: () => send('buy') } }, name) : el('small', { class: 'level', tip: says }, name); };
 export function craftPage({ craft }, tools) {
   const { send, field, paste } = tools;
-  const { item, asks, error, settings, white, lower, base, baseIn = 'chaos', baseAge, budget, budgetIn, needs } = craft;
+  const { item, asks, error, settings, white, hasSocket, lower, base, baseIn = 'chaos', baseAge, budget, budgetIn, needs } = craft;
   const [paid, most] = [{ n: base, unit: baseIn }, { n: budget, unit: budgetIn }];
   const setLevel = (level) => send('level', { level });
   const isOld = baseAge?.old && field.of('base', base) === base;
@@ -78,6 +78,7 @@ export function craftPage({ craft }, tools) {
       row('White base', ['What one clean base costs you.', isOld && baseAge.says].filter(Boolean).join('\n'), priceBox('base', paid, { asking: item && (isOld || !(field.of('base', base) > 0)), label: 'White base', live: true, enter: priced }, tools)),
       needs.map((name) => row(name, "The plan needs this and there's no price for it right now.", el('label', { class: 'box asking' }, field(`price ${name}`, { label: `${name} in chaos`, live: true, enter: priced }), orb('chaos')))),
       row('Dead fractures', "A fractured affix you didn't want, stuck on the item for good. Often cheaper.", el('div', { class: 'half' }, picks(settings.dead, [['ok', 'OK', 'Fine. Take the cheapest route.'], ['no', 'No', 'Never. The item has to be clean.']], (dead) => send('settings', { dead })))),
+      hasSocket && row('Rune socket', "Astrid's Creativity: two crafted affixes on one item. It stays in, so that socket is gone.", el('div', { class: 'half' }, picks(settings.rune ?? 'use', [['use', 'Can use', 'Only where it saves enough.'], ['keep', 'Keep free', 'Never. The socket is for something else.']], (rune) => send('settings', { rune })))),
       row('Your time', 'What it\'s worth, on top of what it costs.', picks(settings.time, TIMES, (time) => send('settings', { time }), 'snug')),
       row('Speed', 'How long the planner thinks.', picks(settings.speed, [['quick', 'Quick', `Steps and cost only.\nAbout 30 seconds for 4 affixes, minutes for 6.${each}`], ['normal', 'Normal', `Adds how far off the cost could be.\n1 to 2 minutes for 4 affixes.${each}`, 'r'], ['full', 'Full', 'Tries every guess, with no time limit.\nMany minutes for 5 or 6 affixes.', 'r']], (speed) => send('settings', { speed }))),
       el('button', { type: 'button', class: 'main', disabled: !ready, tip: ready ? (isExact ? `Works out the ${settings.time === 'cheapest' ? 'cheapest' : 'best'} way to make it.` : 'Prices this item and the lesser versions of it.') : item ? 'Fill in the prices first.' : 'Paste an item first.', side: 'up', on: { click: priced } }, 'Craft'),
@@ -89,7 +90,7 @@ const figure = (name, tip, ...rest) => el('li', { tip }, el('span', {}, name), .
 /** What one makes: in amber where a price it rests on is old. */
 export const makes = ({ bound, old, ...sum }) => [bound && el('small', { class: 'dim' }, bound), money(sum, old ? 'amber' : sum.sign === '+' ? 'gain' : 'loss')];
 export const SELLS = (typed) => `What you get for one. Only you know that.${typed ? `\n${typed.says}` : ''}`;
-function figures({ avg, most, bound, tip, marks, bases, takes, dead, of, sells, sellsIn, typed, profit }, tools) {
+function figures({ avg, most, bound, tip, marks, bases, takes, dead, socket, of, sells, sellsIn, typed, profit }, tools) {
   const keep = (div) => tools.send('sells', { of, div }); // the page may be on another version by then
   return el('ul', { class: 'figures' },
     figure('Avg', tip, bound && el('span', { class: 'dim' }, bound), money(avg), marks.length > 0 && el('span', { class: 'mark', tabindex: 0, tip: marks.join('\n\n'), side: 'wide' }, warning())),
@@ -97,6 +98,7 @@ function figures({ avg, most, bound, tip, marks, bases, takes, dead, of, sells, 
     bases && figure('Bases', bases.tip, el('span', {}, bases.n)),
     takes && figure('Time', takes.tip, el('span', { class: 'dim' }, 'about'), el('span', {}, takes.says)),
     dead && figure('Dead fracture', 'How many finished ones have a fractured affix you didn\'t want, stuck for good.\nTo never get one, pick No under Dead fractures.', el('span', {}, dead)),
+    socket && figure('Uses a rune socket', socket.tip, socket.often && el('span', {}, socket.often)),
     figure('Sells', SELLS(typed), priceBox(`sells ${of}`, { n: sells, unit: sellsIn }, { old: typed?.old, label: 'Sells for,', atOnce: true, enter: keep, leave: keep }, tools)),
     profit && figure('Profit', 'What it sells for, less the average cost.', makes(profit)));
 }
@@ -132,6 +134,8 @@ const timesOf = (times, send) => el('div', { class: 'picks wide times', role: 'g
   el('small', {}, name), avg ? [money(avg), el('small', {}, [takes, bases].filter(Boolean).join(' · '))] : el('small', { class: 'dim' }, isTiming ? '…' : amber ? 'No answer' : 'Not yet'))));
 const tabsOf = (tabs, send) => el('div', { class: 'picks wide tabs', role: 'group', 'aria-label': 'Versions by average cost' }, tabs.map(({ key, on, avg, tip }, i) => el('button', { type: 'button', 'aria-pressed': String(on), tip, side: i > 2 ? 'r' : undefined, on: { click: () => send('version', { key }) } }, money(avg))));
 const stepOf = (step, tip, send) => step && el('li', {}, el('button', { type: 'button', class: 'by', tip, on: { click: () => send('version', { key: step.key }) } }, money(step.by), el('span', { class: 'dim', 'aria-hidden': 'true' }, '='), el('span', {}, step.lines.map((l) => el('span', { class: l.good ? 'gain' : 'loss', 'data-line': '1' }, l.text)))));
+/** The same item with the rune socket kept free. */
+const socketStep = ({ free } = {}, send) => free && el('ul', { class: 'bys' }, el('li', {}, el('button', { type: 'button', class: 'by', tip: 'Spend more, keep the rune socket free. Click to switch.', on: { click: () => send('keepSocket') } }, free.rough && el('span', { class: 'dim' }, 'about'), money(free), el('span', { class: 'dim', 'aria-hidden': 'true' }, '='), el('span', {}, el('span', { class: 'gain', 'data-line': '1' }, '+ rune socket')))));
 /** The versions side by side, and what the next one down loses and the next one up gains. */
 const stepsOf = ({ tabs, down, up }, send) => [tabs.length > 1 && tabsOf(tabs, send), (down || up) && el('ul', { class: 'bys' }, stepOf(down, 'Spend less, lose this. Click to switch.', send), stepOf(up, 'Spend more, gain this. Click to switch.', send))];
 /** While there's something to show already: how long it's been at the rest. */
@@ -149,7 +153,7 @@ export function versionsPage({ versions, craft }, tools) {
   const change = el('button', { type: 'button', class: 'plain push', tip: 'Back to your item and settings.', side: 'up', on: { click: () => send('see', { view: 'craft' }) } }, 'Change');
   return [title('Versions'), el('div', { class: 'columns' },
     el('div', { class: 'stack tight', 'data-wide': '1' }, itemBox(avg ? versions : versions.item ?? craft.item), change),
-    el('div', { class: 'stack', 'data-wide': '1' }, !avg && since && working('versions', versions, () => send('stop')), wrong(error), past && [past.avg && pastFigures(past), begun && goOn(begun, send), anewButton(send, 'main push')], avg && [picker, over && el('div', { class: 'amber', tip: over }, 'Over budget'), figures(versions, tools), times && timesOf(times, send), steps, rest && el('div', { class: rest.amber ? 'amber' : 'dim', tip: rest.tip }, rest.text), still(versions, send), old && !since && anewButton(send), begun && goOn(begun, send), buyButton(versions, send), el('button', { type: 'button', class: 'main push', tip: 'Start this, one move at a time.', side: 'up', on: { click: () => send('start') } }, 'Craft')]),
+    el('div', { class: 'stack', 'data-wide': '1' }, !avg && since && working('versions', versions, () => send('stop')), wrong(error), past && [past.avg && pastFigures(past), begun && goOn(begun, send), anewButton(send, 'main push')], avg && [picker, over && el('div', { class: 'amber', tip: over }, 'Over budget'), figures(versions, tools), times && timesOf(times, send), steps, socketStep(versions.socket, send), rest && el('div', { class: rest.amber ? 'amber' : 'dim', tip: rest.tip }, rest.text), still(versions, send), old && !since && anewButton(send), begun && goOn(begun, send), buyButton(versions, send), el('button', { type: 'button', class: 'main push', tip: 'Start this, one move at a time.', side: 'up', on: { click: () => send('start') } }, 'Craft')]),
     avg && el('div', { 'data-wide': '1' }, materials(versions, craft, tools)))];
 }
 

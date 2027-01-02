@@ -28,6 +28,10 @@ const OVER = 'Start over';
 const OR = ' or '; // how the engine writes a modifier that can be either of two
 const SETTLED = 0.003; // of the item's cost: as close as a guess has to be
 const HAIR = 1e-7; // of a weight: enough to tell two apart, and too little to move a cost
+const SOCKET_WORTH = 0.1; // of a craft's whole cost, its first base included: Astrid's Creativity has to save this much before it gets the rune socket. A guess at what the socket is worth to him
+const ASTRIDS_LISTING = `rune:${E.ASTRIDS}`;
+/** Whether an item has that rune in. It may hold a second crafted modifier then, for good. */
+export const isSocketed = (held) => Boolean(held?.runes?.includes(E.ASTRIDS));
 const abyssListing = (baseId) => `essence:perfect:${rollsAs(baseId)}/PerfectEssence_EssenceAbyss`;
 /** What the sheet charges for an essence it doesn't list, by its level. An essence or emotion with no price of its own would take that, which is some other one's. */
 const ANY_ESSENCE = /^(perfect_essence|essence(_lesser|_greater)?)$/;
@@ -160,30 +164,63 @@ function playingOn(playing, white, startCost) {
 /**
  * The plan for a held item the white base's plan never meets, like one with a fractured modifier. The engine can only start
  * such an item over on another one just like it, so that is priced at whatever makes it cost the same as a white base and
- * the whole craft again (`over`). Each solve says how often it starts over, which gives the next guess. `drop` says why the
+ * the whole craft again (`over`). Each solve says how often it starts over, which gives the next guess: the first is `from`. `drop` says why the
  * item isn't worth finishing, if it isn't: no way to, or dearer than `over` even with free copies of it to fall back on. Only a solve
  * the clock didn't cut short can say that. The Omen of Whittling is left out of the first guess, which is only there to find the next, and
- * once it turns out to be too much to work out. `white` is how the white base's plan played out.
+ * once it turns out to be too much to work out. `white` is how the white base's plan played out. It gives up, with nothing, on a plan that isn't `worthIt`.
  */
-function planFor(engine, ask, held, over, playing, white, startCost, far) {
-  let [another, sure, omenUntried] = [over, true, false];
+function settled(engine, asked, held, { over, from = over, playOn, white, far, worthIt = () => true }) {
+  let [another, sure, omenUntried] = [from, true, false];
   const fits = (cost) => Math.abs(another + cost - over) <= cost * SETTLED;
   const { OmenofWhittling: _, ...omens } = engine.prices.omens;
   const plainer = { ...engine, prices: { ...engine.prices, omens } };
-  const playOn = playingOn(playing, white, startCost);
   for (let i = 0; i < GUESSES; i++) {
-    const plan = E.runSolve(i === 0 || omenUntried ? plainer : engine, { ...ask, ...playOn, playWhen: fits, kind: 'item', item: held, another }, far(ANOTHER_TRY)).markov;
+    const plan = E.runSolve(i === 0 || omenUntried ? plainer : engine, { ...asked, ...playOn, playWhen: fits, kind: 'item', item: held, another }, far(ANOTHER_TRY)).markov;
     if (plan.stoppedEarly) return RAN_OUT;
     if (!plan.applicable) return { failed: plan.reason };
     sure &&= isSure(plan);
     if (!plan.feasible || !plan.nodes?.length) return { drop: `The engine sees no way to finish this one${plan.reason ? `: ${plan.reason}` : ''}.`.replace(...FRACTURED).replace(...TOO_MANY) };
+    if (!worthIt(plan)) return {};
     omenUntried ||= Boolean(plan.omenUntried);
-    if (fits(plan.expectedCost)) return { plan: { ...plan, omenUntried }, replay: plan.replay && { ...plan.replay, stdErr: Math.hypot(plan.replay.stdErr, (plan.replay.movesPerCraft.restart ?? 0) * white.stdErr) } };
+    if (fits(plan.expectedCost)) return { another, plan: { ...plan, omenUntried }, replay: plan.replay && { ...plan.replay, stdErr: Math.hypot(plan.replay.stdErr, (plan.replay.movesPerCraft.restart ?? 0) * white.stdErr) } };
     const off = another + plan.expectedCost - over;
     if (another === 0 && off > 0) return isSure(plan) ? { drop: NOT_WORTH_IT } : RAN_OUT;
     another = Math.max(0, another - off / (1 + plan.restarts));
   }
   return sure ? { failed: "I couldn't settle what starting over is worth for that item." } : RAN_OUT;
+}
+
+/**
+ * That plan, with Astrid's Creativity where it pays. What starting over is worth is settled without it first and then with it, because the two differ, and only then are
+ * they next to each other. It starts from what it was worth without, where what's left to pay with the rune can only be too low. So as soon as that isn't low enough, it never is.
+ * With the rune in already there's nothing to pay for it, nor on the copies.
+ */
+function planFor(engine, ask, held, { over, isUsed }, playing, white, startCost, far) {
+  const { lateRune, ...without } = ask;
+  const about = { over, playOn: playingOn(playing, white, startCost), white, far };
+  if (isSocketed(held)) return settled(engine, { ...without, runes: [...without.runes, E.ASTRIDS] }, held, about);
+  const plain = settled(engine, without, held, about);
+  if (!lateRune || plain.failed) return plain;
+  const most = plain.drop ? Infinity : (1 - lateRune.worth) * plain.plan.expectedCost;
+  const socketed = withSocket(engine, ask, held, { ...about, from: plain.another }, most);
+  if (plain.drop && socketed.plan && !isUsed && socketed.plan.expectedCost > (1 - lateRune.worth) * over) return plain; // a new base comes to that, and keeps the socket
+  if (socketed.plan || (plain.drop && socketed.failed)) return socketed;
+  return socketed.failed ? { ...plain, plan: { ...plain.plan, lateRune: { used: false, untried: true } } } : plain;
+}
+/** That plan with the rune, where no more than `most` is left to pay. */
+const withSocket = (engine, { lateRune, ...ask }, held, about, most) => settled(engine, { ...ask, lateRune: { ...lateRune, only: true } }, held, { ...about, worthIt: (plan) => plan.lateRune.used && plan.expectedCost <= most });
+
+/**
+ * The same for an item the white base's plan knows and goes without the rune for, at this `cost`: a tenth of the whole craft is another tenth than one of what's left. It's only
+ * played out once it pays, because that takes the white base's plan played out again (`playedWhite`).
+ */
+function socketedFrom(engine, ask, held, { cost, over, playing, playedWhite, startCost, far }) {
+  const most = (1 - ask.lateRune.worth) * cost;
+  if (ask.lateRune.price >= most) return {};
+  const found = withSocket(engine, ask, held, { over, from: Math.max(0, over - cost), far }, most);
+  if (!found.plan || !playing.playOut) return found;
+  const white = playedWhite();
+  return withSocket(engine, ask, held, { over, from: found.another, playOn: playingOn(playing, white, startCost), white, far }, most);
 }
 
 /** What the engine says about a held item whose fractured modifiers are in the way, in plainer words. */
@@ -229,23 +266,30 @@ function spareOn(craft, { room }) {
   return craft.others === 'nothing' ? { prefixes: room === 'suffix' ? 1 : 0, suffixes: room === 'prefix' ? 1 : 0 } : { prefixes: Infinity, suffixes: Infinity };
 }
 
-/** What is fractured on a held item: `mods` it wanted, by text, and how many it didn't, a Contempt's own one included. The engine doesn't mark either. */
+/** What is fractured on a held item: `mods` it wanted, by text, and how many it didn't, a Contempt's own one included. The engine doesn't mark either, nor that Astrid's Creativity was in it from the start. */
 function lockedOn(held, start, data) {
   const side = (type, mods) => mods.filter((m) => m.fractured).map((m) => data.mods.get(m.modId).text).map((text) => { const mine = start.present.find((p) => p.type === type && p.text.split(OR).includes(text)); return { text: mine?.text ?? text, wanted: Boolean(mine) }; });
   const [prefixes, suffixes] = [side('prefix', held.prefixes), side('suffix', held.suffixes)];
   const junk = (xs) => xs.filter((x) => !x.wanted).length;
-  return { mods: [...prefixes, ...suffixes].filter((x) => x.wanted).map((x) => x.text), junkPrefixes: junk(prefixes), junkSuffixes: junk(suffixes), room: held.room };
+  return { mods: [...prefixes, ...suffixes].filter((x) => x.wanted).map((x) => x.text), junkPrefixes: junk(prefixes), junkSuffixes: junk(suffixes), room: held.room, isSocketed: isSocketed(held) };
 }
 
-/** That plan's states under names of their own, with its start over leading to the real white base and what is `locked` on the item marked. */
+/** That plan's states under names of their own, with its start over leading to the real white base and what is `locked` on the item marked, and the rune in it. */
 function ownStates(plan, white, startCost, locked) {
   const own = (key) => `held ${key}`;
   const overs = new Set(plan.nodes.filter(isOver).map((n) => n.key));
   const marked = (f) => ({ ...f, room: f?.room ?? locked.room, mods: [...(f?.mods ?? []), ...locked.mods], junkPrefixes: (f?.junkPrefixes ?? 0) + locked.junkPrefixes, junkSuffixes: (f?.junkSuffixes ?? 0) + locked.junkSuffixes });
   return {
-    nodes: plan.nodes.map((n) => ({ ...n, key: own(n.key), fractured: marked(n.fractured), ...(overs.has(n.key) ? { actionCost: startCost } : {}) })),
+    nodes: plan.nodes.map((n) => ({ ...n, key: own(n.key), fractured: marked(n.fractured), ...(locked.isSocketed && { runeIn: true }), ...(overs.has(n.key) ? { actionCost: startCost } : {}) })),
     edges: plan.edges.map((e) => ({ ...e, from: own(e.from), to: overs.has(e.from) ? white : own(e.to) })),
   };
+}
+
+/** Where the white base's plan has this item, and how that goes on from it. */
+function knownPlace(engine, plan, key) {
+  const route = E.routeFor(engine, plan, key);
+  const cost = route.nodes.find((n) => n.isStart || n.key === key).expectedCost;
+  return { graph: joined(route, plan), key, cost, bound: plan.bound, replay: plan.replay, rests: [{ ...route, omenUntried: plan.omenUntried, withoutBones: plan.withoutBones, twinsUntried: plan.twinsUntried, fluxes: plan.fluxes, lateRune: plan.lateRune }] };
 }
 
 /**
@@ -253,15 +297,13 @@ function ownStates(plan, white, startCost, locked) {
  * the plans it can play, for what they assume, and `replay` is that item played out. `drop` says why, if the thing to do is start over.
  */
 function placeOf(engine, ask, plan, white, { craft, held, startCost, switches, breachUnsure }, playing, playedWhite, far) {
-  const place = isFractured(held) ? { ok: false } : E.locateItem(engine, plan, held);
-  if (place.ok) {
-    const route = E.routeFor(engine, plan, place.key);
-    const cost = route.nodes.find((n) => n.isStart || n.key === place.key).expectedCost;
-    return { graph: joined(route, plan), key: place.key, cost, bound: plan.bound, replay: plan.replay, rests: [{ ...route, omenUntried: plan.omenUntried, withoutBones: plan.withoutBones, twinsUntried: plan.twinsUntried, fluxes: plan.fluxes }] };
-  }
   const over = startCost + plan.expectedCost;
-  const never = ruledOut(craft, held, engine.data, switches, breachUnsure);
-  const own = never ? { drop: never } : planFor(engine, { ...ask, spare: spareOn(craft, held) }, held, over, playing, playedWhite(), startCost, far);
+  const place = isFractured(held) ? { ok: false } : E.locateItem(engine, plan, held);
+  const known = place.ok && knownPlace(engine, plan, place.key);
+  const ours = !known ? undefined : ask.lateRune && plan.lateRune.other !== undefined && !plan.lateRune.used ? socketedFrom(engine, ask, held, { cost: known.cost, over, playing, playedWhite, startCost, far }) : {};
+  if (known && !ours.plan) return ours.failed ? { ...known, rests: known.rests.map((r) => ({ ...r, lateRune: { used: false, untried: true } })) } : known;
+  const never = !ours && ruledOut(craft, held, engine.data, switches, breachUnsure);
+  const own = ours ?? (never ? { drop: never } : planFor(engine, { ...ask, spare: spareOn(craft, held) }, held, { over, isUsed: plan.lateRune?.used }, playing, playedWhite(), startCost, far));
   if (own.failed) return own;
   if (own.drop) {
     const node = { key: 'held', present: [], blocked: [], action: 'Start over', actionCost: startCost, expectedCost: over };
@@ -474,6 +516,11 @@ function timedBy(job, { white, say, data }) {
   return (graph, more) => { const told = chargedFor(graph, asked, names); return paced(told, { job, white, act: mapOf(told, say).act, names, ...more }); };
 }
 
+/** A plan, and the one `without` Astrid's Creativity that came with it, which is too big to keep. */
+function apart({ lateRune: { without, ...lateRune } = {}, ...plan }) {
+  return { plan: { ...plan, ...(lateRune.used !== undefined && { lateRune }) }, without };
+}
+
 /** `asked` is the craft at real prices, and everything up to the finished graph is worked out on its `job` with time in them, if time counts. */
 function solveWith(asked, fluxes, said) {
   const job = withTime(asked);
@@ -484,11 +531,11 @@ function solveWith(asked, fluxes, said) {
   const listed = E.indexPrices({ ...sheet, prices: Object.fromEntries(Object.entries(sheet.prices).filter(([listing]) => !ANY_ESSENCE.test(listing))) });
   const engine = { data, prices: listed };
   const excluded = abyssLoop ? craft.excluded : [...craft.excluded, abyssListing(craft.baseId)];
-  const ask = { targets: craft.targets, runes: craft.runes, spare: craft.spare, magicCounts: true, excluded, uses: true, effort: { ...E.limitsFor('standard'), ...(steady ? NO_CLOCK : LIMITS) } };
+  const ask = { targets: craft.targets, runes: craft.runes, ...(craft.astrids && sheet.prices[ASTRIDS_LISTING] !== undefined && { lateRune: { price: sheet.prices[ASTRIDS_LISTING], worth: SOCKET_WORTH, ...(detail && isTimed(asked) && { both: true }) } }), spare: craft.spare, magicCounts: true, excluded, uses: true, effort: { ...E.limitsFor('standard'), ...(steady ? NO_CLOCK : LIMITS) } };
   const playing = { playOut: playOut && (steady ?? SURE), ...(!steady && { playOutMillis: LONGEST }) };
   const far = inRuns(said, pacedFor({ isJewel: isJewel(data.bases.get(craft.baseId)), isPlayed: Boolean(playing.playOut) }));
   const fromWhite = (share, more) => E.runSolve(engine, { ...ask, kind: 'lab', from: { baseId: craft.baseId, level: craft.level }, baseCost: startCost, ...playing, ...more }, far(share)).markov;
-  const plan = fromWhite(!held ? 1 : isFractured(held) ? ONE_OF_SOME : NEARLY_ALL, held && !isFractured(held) && { playFrom: held });
+  const { plan, without } = apart(fromWhite(!held ? 1 : isFractured(held) ? ONE_OF_SOME : NEARLY_ALL, held && !isFractured(held) && { playFrom: held }));
   if (plan.stoppedEarly) return RAN_OUT;
   if (!plan.applicable || !plan.feasible || !Number.isFinite(plan.expectedCost) || !plan.nodes?.length) return { failed: plan.reason ?? 'The engine found no way to make this.', noRoute: plan.applicable && !plan.feasible };
   // Where no Flux can be used, only what's wanted is in doubt, not what one could start from.
@@ -507,8 +554,10 @@ function solveWith(asked, fluxes, said) {
   const any = (test) => at.rests.some(test);
   const plays = (move) => any((p) => p.nodes.some((n) => move.test(n.action)));
   const assumes = { bones: any((p) => ['desecration', 'both'].includes(p.assumedFrom)), runes: any((p) => ['rune-pool', 'both'].includes(p.assumedFrom)), catalysts: any((p) => p.catalysed), vial: plays(/^Bloodvial/), flux: plays(/ Flux$/), hybrids: any((p) => p.nodes.some((n) => n.action === 'Void Flux' && isHybrid(n.desecratedObstacle))) };
+  const free = without ? timed(namedApart(without)).nodes.find((n) => n.key === white).expectedCost : plan.lateRune?.other; // what going without comes to, in currency like the rest
+  const astrids = plan.lateRune && { used: !isSocketed(held) && any((p) => p.lateRune?.used) && plays(/^Socket /), ...(!held && { other: free }), untried: any((p) => p.lateRune?.untried) };
   const cut = at.bound !== 'exact' || any((p) => p.twinsUntried);
-  const result = { cost, ...(isCounted && { weight: at.cost }), ...(detail && { seconds: root.isGoal ? 0 : root.secondsToGo, whole: wholeOf(start, asked.startCost) }), bound: cut && at.bound === 'exact' ? 'upper' : at.bound, ranOut: cut, omenUntried: any((p) => p.omenUntried), withoutBones: any((p) => p.withoutBones), assumes, drop: at.drop, stuck: at.stuck, fluxes: ['unsafe', 'no-room'].find((why) => any((p) => p.fluxes === why)) ?? (new Set(fluxes.map((f) => f.start)).size > 1 ? 'strict' : undefined) };
+  const result = { cost, ...(isCounted && { weight: at.cost }), ...(detail && { seconds: root.isGoal ? 0 : root.secondsToGo, whole: wholeOf(start, asked.startCost) }), bound: cut && at.bound === 'exact' ? 'upper' : at.bound, ranOut: cut, omenUntried: any((p) => p.omenUntried), withoutBones: any((p) => p.withoutBones), astrids, assumes, drop: at.drop, stuck: at.stuck, fluxes: ['unsafe', 'no-room'].find((why) => any((p) => p.fluxes === why)) ?? (new Set(fluxes.map((f) => f.start)).size > 1 ? 'strict' : undefined) };
   if (!detail) return result;
   if (root.isGoal) return { ...result, finished: true };
 
@@ -534,7 +583,7 @@ function solveWith(asked, fluxes, said) {
   const beside = keep && held && !at.drop ? othersOf({ graph, key: at.key }, rivalsOf({ graph, key: at.key }, routeOf, about), about) : { graph };
   return {
     ...result, others: beside.others, refused: beside.refused, ...(keep && { kept: { graph: beside.graph, at: at.key, white, standIns, clearing, plan, own: at.ownPlan?.routes && { plan: at.ownPlan, locked: at.locked } } }), rows, now: now && { ...now, instead: instead(now, held, clearing, data), second: second && { action: second.move, more: second.more, seconds: second.seconds, bases: second.bases } },
-    overs: { times: overs[0], cost: overs[1] }, locked: atTheEnd(graph, visits, hasLockedJunk), roomy: atTheEnd(graph, visits, (n) => Boolean(n.fractured?.room)),
+    overs: { times: overs[0], cost: overs[1] }, locked: atTheEnd(graph, visits, hasLockedJunk), roomy: atTheEnd(graph, visits, (n) => Boolean(n.fractured?.room)), socketed: atTheEnd(graph, visits, (n) => Boolean(n.runeIn)),
     ...playedThrough(graph, at.key, takesOn(mapOf(graph, say), asked.sheet, data, CURRENCY)), ...playedOf(at.replay, { cost, weight: at.cost, firsts: held ? [0, 0] : [asked.startCost, startCost] }),
     blockers: blockersOf(graph.nodes.flatMap((n) => n.fractured?.ruledOut ?? []), data, craft), keptOff: keptOff(rows, clearing, data, craft),
     uses: held ? [] : plan.uses.map((u) => ({ listing: E.listingOf(u.key, category), count: u.count, price: isCounted ? priceAt(asked.sheet, E.listingOf(u.key, category)) : u.price })),

@@ -9,7 +9,7 @@
   "modifiers": {
    "source": "https://raw.githubusercontent.com/repoe-fork/poe2/HEAD/data/mods.json",
    "client": "1.0.1.2.3",
-   "read": "2026-12-31"
+   "read": "2027-01-01"
   },
   "emotions": "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/d6633d6/src/Data/LiquidEmotions.lua (MIT, Copyright (c) 2016 David Gowor), exported from the game's data for 1.0 on 2026-12-11"
  },

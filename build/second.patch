@@ -1,5 +1,5 @@
 diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
-index f992184d..bafaedeb 100644
+index f992184..bafaede 100644
 --- a/packages/optimizer/src/cost.ts
 +++ b/packages/optimizer/src/cost.ts
 @@ -50,6 +50,8 @@ export const RULES = {
@@ -12,7 +12,7 @@ index f992184d..bafaedeb 100644
     * Potent Liquid Contempt (markovContempt.ts). Absent, it is never used. `gives`: its two modifiers, by the side each makes room on.
     * `prefixRoom`: how often it's the one for prefixes. `anyOthers`: whether the finished jewel may hold modifiers nobody asked for.
 diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
-index 858d1f6b..8b138b25 100644
+index 858d1f6..8b138b2 100644
 --- a/packages/optimizer/src/markovActions.ts
 +++ b/packages/optimizer/src/markovActions.ts
 @@ -406,9 +406,17 @@ export function createActionSpace(params: ActionSpaceParams): {
@@ -35,7 +35,7 @@ index 858d1f6b..8b138b25 100644
  
    /**
 diff --git a/packages/optimizer/src/markovProblem.ts b/packages/optimizer/src/markovProblem.ts
-index 42b00b2c..ba194338 100644
+index 42b00b2..ba19433 100644
 --- a/packages/optimizer/src/markovProblem.ts
 +++ b/packages/optimizer/src/markovProblem.ts
 @@ -541,8 +541,11 @@ export function resolveProblem(
@@ -51,134 +51,3 @@ index 42b00b2c..ba194338 100644
  
    /**
     * A regular Essence needs a MAGIC item, so a held Rare can never apply one.
-diff --git a/packages/optimizer/src/markovReadout.ts b/packages/optimizer/src/markovReadout.ts
-index ec192cf8..840cd383 100644
---- a/packages/optimizer/src/markovReadout.ts
-+++ b/packages/optimizer/src/markovReadout.ts
-@@ -21,7 +21,7 @@ import type { McLattice } from './markovLattice.ts';
- import type { McSolved } from './markovSolve.ts';
- 
- /** A plan's table without the plan: the lattice's states, goals and positions, as every `RouteTable` carries them. */
--export type TableFrame = Omit<RouteTable, 'value' | 'act' | 'actions' | 'actCost' | 'outStart' | 'outTo' | 'outProb' | 'rerollAbove' | 'others'>;
-+export type TableFrame = Omit<RouteTable, 'value' | 'act' | 'actions' | 'actCost' | 'outStart' | 'outTo' | 'outProb' | 'rerollAbove' | 'others' | 'seconds'>;
- 
- /** The frame of any plan over this lattice — the solved one (`readOut`) or a player's (markovMethod.ts). */
- export function tableFrame(p: McProblem, l: McLattice): TableFrame {
-@@ -56,6 +56,7 @@ export function planTable(f: TableFrame, plan: Omit<RouteTable, keyof TableFrame
-     ...(f.removers ? { removers: f.removers } : {}),
-     ...(f.without ? { without: f.without } : {}),
-     ...(plan.others ? { others: plan.others } : {}),
-+    ...(plan.seconds ? { seconds: plan.seconds } : {}),
-   };
- }
- 
-@@ -83,14 +84,20 @@ export function readOut(
-   const startCost = V[startIdx] ?? Infinity;
-   if (!Number.isFinite(startCost)) return fail('no policy reaches the target');
- 
--  const bestAction = (k: StateKey): CompiledAction | undefined => {
--    let best: CompiledAction | undefined;
--    let bestVal = Infinity;
--    for (const a of compiled[idxOfState.get(k)!]!) {
--      const val = valueOf(a);
--      if (val < bestVal) { bestVal = val; best = a; }
--    }
--    return best;
-+  /** An Exalt that an omen makes add two is still an Exalt. */
-+  const kindOf = ({ def: { action: { currency } } }: CompiledAction): string => (currency === 'greater-exalt' ? 'exalt' : currency);
-+  /**
-+   * The move the plan plays from here, and the best of another kind with what it's worth. Every other move is in the running, even one
-+   * that leaves the item no better off: left out, a dearer one took its place and read as the best there was.
-+   */
-+  const bestActions = (i: number): { readonly best: CompiledAction | undefined; readonly second: CompiledAction | undefined; readonly secondVal: number } => {
-+    const acts = compiled[i]!;
-+    const vals = acts.map((a) => valueOf(a));
-+    const least = (may: (a: CompiledAction) => boolean): number =>
-+      vals.reduce((at, val, k) => (val < (vals[at] ?? Infinity) && may(acts[k]!) ? k : at), -1);
-+    const best = acts[least(() => true)];
-+    const next = best === undefined ? -1 : least((a) => kindOf(a) !== kindOf(best));
-+    return { best, second: acts[next], secondVal: vals[next] ?? Infinity };
-   };
- 
-   /**
-@@ -149,12 +156,14 @@ export function readOut(
-   const outProb: number[] = [];
-   const rerollAbove = new Float64Array(2 * N).fill(NaN);
-   const others = new Map<number, readonly number[]>();
-+  const seconds = new Map<number, { readonly action: McAction; readonly more: number }>();
-   for (let i = 0; i < N; i++) {
-     outStart[i] = outTo.length;
-     const key = allStates[i]!;
-     if (goalKeys.has(key)) continue;
--    const a = bestAction(key);
-+    const { best: a, second, secondVal } = bestActions(i);
-     if (!a) continue;
-+    if (second) seconds.set(i, { action: published(second).action, more: secondVal - V[i]! });
-     const shown = published(a);
-     // `published` keeps the omen only where the plan rerolls, having just run the keep rule — so the
-     // line it rerolls below is fresh in `last.bar`, and a player following the plan needs it.
-@@ -177,7 +186,7 @@ export function readOut(
-   const frame = tableFrame(p, l);
-   const table = planTable(banded ? { ...frame, without: banded.without, locate: { ...frame.locate, ...banded.locate } } : frame, {
-     value: V, act, actions, actCost,
--    outStart, outTo: Int32Array.from(outTo), outProb: Float64Array.from(outProb), rerollAbove, ...(others.size > 0 ? { others } : {}),
-+    outStart, outTo: Int32Array.from(outTo), outProb: Float64Array.from(outProb), rerollAbove, ...(others.size > 0 ? { others } : {}), seconds,
-   });
- 
-   // The craft's own route: the walk any other root gets too, from the start (markovRoute.ts).
-diff --git a/packages/optimizer/src/markovRoute.ts b/packages/optimizer/src/markovRoute.ts
-index 9f24091d..05572e41 100644
---- a/packages/optimizer/src/markovRoute.ts
-+++ b/packages/optimizer/src/markovRoute.ts
-@@ -100,6 +100,8 @@ export interface PolicyNode {
-    * then. The action's plain price for everything else; undefined at the goal.
-    */
-   readonly actionCost?: number;
-+  /** On the root alone: the best move of another kind, and how much more finishing costs if it's played this once (`RouteTable.seconds`). */
-+  readonly second?: { readonly action: McAction; readonly more: number };
-   /**
-    * For a Desecration carrying an Omen of Abyssal Echoes: throw the offer back when even the best of its
-    * three costs more than this to finish from (`RouteTable.rerollAbove`): one line for three prefixes, one for three
-@@ -211,6 +213,8 @@ export interface RouteTable {
-    * plan does not know well enough to say what goes. The outcomes above are then the WORST of what could go. Absent: none.
-    */
-   readonly others?: ReadonlyMap<number, readonly number[]>;
-+  /** By state, the best move of another kind than the plan's, and how much more finishing costs if it's played once. Absent where none gets on with the craft. */
-+  readonly seconds?: ReadonlyMap<number, { readonly action: McAction; readonly more: number }>;
-   /** The mod ids that can fill each position, for naming a state's mods. */
-   readonly positions: readonly (readonly string[])[];
-   /** One for each slot as asked, a choice asked twice (repeats.ts) twice over. */
-@@ -419,7 +423,7 @@ function tableReader(t: RouteTable, endsAtRestart: boolean) {
-       ...flagFieldsOf(st, t.positions, t.obstacles),
-       isStart, isGoal, ...(isRestart ? { isRestart: true as const } : {}),
-       depth: depthOf(i), expectedCost: t.value[i] ?? Infinity,
--      ...(action ? { action, actionCost: t.actCost[i]!, ...(t.others?.has(i) ? { worst: true as const } : {}) } : {}),
-+      ...(action ? { action, actionCost: t.actCost[i]!, ...(t.others?.has(i) ? { worst: true as const } : {}), ...(isStart && t.seconds?.has(i) ? { second: t.seconds.get(i)! } : {}) } : {}),
-       ...(action && (Number.isFinite(prefix) || Number.isFinite(suffix)) ? { rerollAbove: {
-         ...(Number.isFinite(prefix) ? { prefix } : {}), ...(Number.isFinite(suffix) ? { suffix } : {}),
-       } } : {}),
-diff --git a/src/lib/engineMap.ts b/src/lib/engineMap.ts
-index 79c3d83d..af647eeb 100644
---- a/src/lib/engineMap.ts
-+++ b/src/lib/engineMap.ts
-@@ -725,6 +725,7 @@ function mapNode(
-     expectedCost: nd.expectedCost,
-     ...(nd.action ? { action: actionLabel(data, nd.action) + replaceNote(nd, after) } : {}),
-     ...(nd.actionCost !== undefined ? { actionCost: nd.actionCost } : {}),
-+    ...(nd.second ? { second: { action: actionLabel(data, nd.second.action), more: nd.second.more, ...('target' in nd.second.action ? { adds: label([nd.second.action.target]) } : {}) } } : {}),
-     ...(nd.action?.currency === 'desecrate' ? { keepsOne: true as const } : {}),
-     ...(nd.action?.currency === 'essence' || nd.action?.currency === 'perfect-essence' ? { named: true as const } : {}),
-     ...(nd.rerollAbove !== undefined ? { rerollAbove: nd.rerollAbove } : {}),
-diff --git a/src/lib/engineTypes.ts b/src/lib/engineTypes.ts
-index 0c3d0bb9..2fbf1f87 100644
---- a/src/lib/engineTypes.ts
-+++ b/src/lib/engineTypes.ts
-@@ -434,6 +434,8 @@ export interface EnginePolicyNode {
-   readonly action?: string;
-   /** What playing `action` once costs on average (exalt-equivalents) — the omen's expected spend included. */
-   readonly actionCost?: number;
-+  /** On the root alone: the best move of another kind, and how much more finishing costs if it's played this once. */
-+  readonly second?: { readonly action: string; readonly more: number; /** The modifier it brings, if it's an essence's: the label alone doesn't say which. */ readonly adds?: string };
-   /**
-    * The move is a Desecration: it OFFERS three modifiers and the player keeps one. Its edges are the odds
-    * of what is KEPT, following the plan's rule — keep the one that is cheapest to finish from.

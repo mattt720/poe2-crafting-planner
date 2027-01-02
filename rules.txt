@@ -46,6 +46,32 @@ cheapest_test: none needed. To be sure about the Mark, use an Essence of the Aby
 watch: keywords/Crafted, base_items/Essence of the Abyss, base_items/Greater Essence of Insulation
 engine: none (built into the engine)
 
+id: astrids-two-crafted
+rule: Astrid's Creativity lets an item hold one more crafted modifier, so two. It goes in the rune socket of any armour or weapon, and an item can have one of it.
+effect: With a Greater Essence's modifier on it, a wand can still take a Transcendent Alloy. A plain Essence still needs a Magic item, so it's always the first of the two. The plan may use one on any craft with a free rune socket, where it takes a tenth or more off the cost. Until 1 January 2027 it was only used when a craft's file asked, on every base.
+depends_on: Astrid's Creativity
+league: core
+source: in-game rune text (confirmed); that a tenth is what a rune socket is worth is a guess (SOCKET_WORTH in solve.mjs)
+changed_in: before 1.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed. To be sure, socket one in a Rare made with a Greater Essence, and use an Alloy on it
+watch: base_items/Astrid's Creativity, keywords/Crafted
+engine: none (built into the engine, and turned off for a craft by "astrid": "no" in its file)
+
+id: astrids-socket-bound
+rule: Astrid's Creativity is socket-bound. Once it's in, nothing takes it out or replaces it.
+effect: That socket is gone on the finished item, so the answer says so and what keeping it free costs. One that's socketed in a white base is lost each time that base is thrown away, so the plan sockets it only once a second crafted modifier is what's next. An item with no socket takes an Artificer's Orb first, which isn't in the cost.
+depends_on: Astrid's Creativity
+league: core
+source: 1.0.0 patch notes: "The Astrid's Creativity Rune is now Socket-Bound." (confirmed); in-game keyword text (confirmed)
+changed_in: 1.0.0
+last_checked: 1.0.1
+status: current
+cheapest_test: none needed
+watch: keywords/SocketBound, base_items/Artificer's Orb
+engine: none (built into the engine)
+
 id: alloys-of-two-kinds
 rule: A few Alloys land a modifier the game counts as two or three kinds, and an item holds one of each kind. A Swift Alloy's Cast Speed on gloves and Attack Speed on a ring are both Cast Speed and Attack Speed. A Transcendent Alloy's Physical Damage and Attributes on a weapon is Strength, Dexterity and Intelligence.
 effect: Gloves can't have a Swift Alloy's Cast Speed and a rolled Attack Speed, nor a weapon a Transcendent Alloy's modifier and a rolled Dexterity. A craft that wants both is refused. Until 29 December 2026 it was priced (gloves with both came to 84c).

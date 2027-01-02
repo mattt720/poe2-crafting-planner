@@ -188,7 +188,7 @@ function endsOf(plan, ends, { stage, toGo, wins, names, say }) {
 }
 
 // ---- The moves of a row, by what he's holding
-/** What he can see of an item at a glance: its rarity, which sides have room, and which of the others are taken by something he doesn't want. */
+/** What he can see of an item at a glance: its rarity, which sides have room, which of the others are taken by something he doesn't want, and whether Astrid's Creativity is in it. */
 function lookOf(s, limits) {
   const { n } = s;
   const side = (type, junk, locked, closed = 0) => {
@@ -198,7 +198,7 @@ function lookOf(s, limits) {
   };
   const [prefix, suffix] = [side('prefix', s.prefixes, s.lockedPrefixes, n.closed?.prefixes), side('suffix', s.suffixes, s.lockedSuffixes, n.closed?.suffixes)];
   const closed = (n.closed?.prefixes ?? 0) + (n.closed?.suffixes ?? 0) > 0;
-  return { rarity: n.rarity, prefix, suffix, closed, isMarked: Boolean(n.abyssalMark), key: [n.rarity, closed, Boolean(n.abyssalMark), prefix.open, suffix.open].join() };
+  return { rarity: n.rarity, prefix, suffix, closed, isMarked: Boolean(n.abyssalMark), isSocketed: Boolean(n.runeIn), key: [n.rarity, closed, Boolean(n.abyssalMark), Boolean(n.runeIn), prefix.open, suffix.open].join() };
 }
 
 /** The moves of these states, the most used first, each with its share of their plays and a state it's for (`n`). */
@@ -218,12 +218,12 @@ function byLook(map, states) {
 /** The columns there could be, one for each look, and those of one rarity that `alike` gives the same put together. */
 function columnsOf(map, states, limits, alike) {
   const looks = [...Map.groupBy(states.map((s) => ({ ...s, look: lookOf(s, limits) })), (s) => s.look.key).values()].flatMap((mine) => byLook(map, mine));
-  const same = (c, i) => { const [{ rarity, closed, isMarked }, main] = [c.states[0].look, movesOf(map, c.states)[0]]; return alike(main) ? [rarity, closed, isMarked, c.desecrated, main.move].join() : i; };
+  const same = (c, i) => { const [{ rarity, closed, isMarked, isSocketed }, main] = [c.states[0].look, movesOf(map, c.states)[0]]; return alike(main) ? [rarity, closed, isMarked, isSocketed, c.desecrated, main.move].join() : i; };
   return [...Map.groupBy(looks.map((c, i) => ({ ...c, same: same(c, i) })), (c) => c.same).values()].map((all) => {
     const mine = all.flatMap((c) => c.states);
-    const [{ rarity, closed, isMarked }] = mine.map((s) => s.look);
+    const [{ rarity, closed, isMarked, isSocketed }] = mine.map((s) => s.look);
     const isShut = (side) => mine.every((s) => s.look[side].open || s.look[side].dead);
-    return { rarity, closed, isMarked, desecrated: all[0].desecrated, looks: all.map(({ states: [{ look }] }) => ({ prefix: look.prefix.open, suffix: look.suffix.open })), dead: { prefix: isShut('prefix'), suffix: isShut('suffix') }, states: mine, plays: playsOf(mine), moves: movesOf(map, mine) };
+    return { rarity, closed, isMarked, isSocketed, desecrated: all[0].desecrated, looks: all.map(({ states: [{ look }] }) => ({ prefix: look.prefix.open, suffix: look.suffix.open })), dead: { prefix: isShut('prefix'), suffix: isShut('suffix') }, states: mine, plays: playsOf(mine), moves: movesOf(map, mine) };
   });
 }
 
@@ -342,8 +342,12 @@ export function itemsWith({ map, plan }, at, key, on) {
   const found = [...plan.comesBy].map(([i, share]) => [plan.nodes[i], share]).filter(([n]) => isWanted(n));
   const done = found.filter(([n]) => n.isGoal);
   if (done.length) return likeliest(done.map(([n, share]) => [n.key, share]));
-  const sofar = [...Map.groupBy(at, ([from]) => RANK[map.nodes.get(from).rarity])]; // a rare item never gets magic again
-  const some = sofar.flatMap(([least, mine]) => { const can = found.filter(([n]) => RANK[n.rarity] >= least); const all = sum(can, ([, share]) => share); return can.map(([n, share]) => [n.key, sum(mine, ([, x]) => x) * share / all]); });
+  const sofar = [...Map.groupBy(at, ([from]) => { const n = map.nodes.get(from); return 2 * RANK[n.rarity] + (n.runeIn ? 1 : 0); })];
+  const some = sofar.flatMap(([from, mine]) => {
+    const can = found.filter(([n]) => RANK[n.rarity] >= Math.floor(from / 2) && (n.runeIn || from % 2 === 0)); // a rare item never gets magic again, and a rune that's in stays
+    const all = sum(can, ([, share]) => share);
+    return can.map(([n, share]) => [n.key, sum(mine, ([, x]) => x) * share / all]);
+  });
   const into = new Map();
   for (const [key, share] of some) add(into, key, share);
   return into.size ? likeliest(into) : undefined;

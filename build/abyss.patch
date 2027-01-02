@@ -1,5 +1,5 @@
 diff --git a/packages/optimizer/src/cost.ts b/packages/optimizer/src/cost.ts
-index 3face812..f32028dd 100644
+index 3face81..f32028d 100644
 --- a/packages/optimizer/src/cost.ts
 +++ b/packages/optimizer/src/cost.ts
 @@ -34,6 +34,8 @@ export const ECHOES_OMEN = 'OmenofAbyssalEchoes';
@@ -12,7 +12,7 @@ index 3face812..f32028dd 100644
    marksKeepSide: true,
    /** An item with a closed Forgemark on can be crafted on, takes a Fracturing Orb, and is reforged later (`waiting` in markovForgemark.ts). */
 diff --git a/packages/optimizer/src/markovActions.ts b/packages/optimizer/src/markovActions.ts
-index 116dfe11..c7570629 100644
+index 116dfe1..c757062 100644
 --- a/packages/optimizer/src/markovActions.ts
 +++ b/packages/optimizer/src/markovActions.ts
 @@ -623,6 +623,8 @@ export function createActionSpace(params: ActionSpaceParams): {
@@ -25,7 +25,7 @@ index 116dfe11..c7570629 100644
        const mid = decodeState(key);
        // Worth nothing where the bone could not follow: one it placed is still on the item.
 diff --git a/packages/optimizer/src/markovLocate.ts b/packages/optimizer/src/markovLocate.ts
-index edd5a71f..128a951f 100644
+index edd5a71..128a951 100644
 --- a/packages/optimizer/src/markovLocate.ts
 +++ b/packages/optimizer/src/markovLocate.ts
 @@ -69,6 +69,9 @@ export function keyOfItem(table: RouteTable, data: PatchData, item: ItemState):
@@ -39,7 +39,7 @@ index edd5a71f..128a951f 100644
      return { ok: false, reason: 'That item has a resistance a Flux could pick, and this plan can’t follow what it would become.' };
    }
 diff --git a/src/lib/pasteItem.ts b/src/lib/pasteItem.ts
-index a79565bc..a3719455 100644
+index a79565b..a371945 100644
 --- a/src/lib/pasteItem.ts
 +++ b/src/lib/pasteItem.ts
 @@ -10,6 +10,7 @@ import { resolveMods } from '../../packages/engine/src/resolveMods.ts';

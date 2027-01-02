@@ -52,6 +52,9 @@ function closedWords({ closed: { prefixes = 0, suffixes = 0 } = {} }) {
 /** The Mark an Essence of the Abyss puts on, for the bone after it to replace. */
 const LORDS_MARK = 'Mark of the Abyssal Lord';
 
+/** The rune that lets an item hold a second crafted modifier. Two items can have the same on them and need another move by whether it's in. */
+const SOCKETED = "Astrid's Creativity (socketed)";
+
 /** The choices of which one is enough (`say.choices`) that an item has more than one of: the rest of them are junk. */
 const doubles = (n, say) => say.choices.map((keys) => n.present.filter((m) => keys.includes(keyOf(m)))).filter((both) => both.length > 1);
 
@@ -63,7 +66,7 @@ function onItem(n, say, either) {
   };
   const both = doubles(n, say);
   const room = n.fractured?.room ? [`+1 ${n.fractured.room === 'prefix' ? 'Prefix' : 'Suffix'} Modifier allowed`] : [];
-  return [...room, ...(n.abyssalMark ? [LORDS_MARK] : []), ...closedWords(n), ...n.present.filter((m) => !both.flat().includes(m)).map(marked), ...both.map((all) => `${all.map(marked).join(' and ')} (only one counts, the rest is junk)`),
+  return [...room, ...(n.runeIn ? [SOCKETED] : []), ...(n.abyssalMark ? [LORDS_MARK] : []), ...closedWords(n), ...n.present.filter((m) => !both.flat().includes(m)).map(marked), ...both.map((all) => `${all.map(marked).join(' and ')} (only one counts, the rest is junk)`),
     ...spareWords(plainly(n, say), say), ...hybrids(n, say).map(() => `${say.hybrid.label} (desecrated)`)];
 }
 
@@ -75,18 +78,18 @@ function added(from, to) {
 /** Those of them that are wanted: not another of the choices `from` already had one of. */
 const landed = (from, to, say) => added(from, to).filter((m) => !from.present.some((x) => choicesWith(m, say)?.includes(keyOf(x))));
 
-/** What a move did that the craft wants, by name: modifiers that land, resistances that take it `nearer`, ones that get locked in, and room for a third. A Flux that has more to do hasn't landed anything, unless it could take a hybrid or an element: then which it took matters, and Chaos has landed either way. */
+/** What a move did that the craft wants, by name: modifiers that land, resistances that take it `nearer`, ones that get locked in, room for a third, and Astrid's Creativity `socketed`. A Flux that has more to do hasn't landed anything, unless it could take a hybrid or an element: then which it took matters, and Chaos has landed either way. */
 function gained(from, to, say) {
   const got = landed(from, to, say).filter((m) => (isFlux(from) ? !counted(to, say) || hybrids(from, say).length > 0 : !find(say.madeByFlux, m)));
   const locked = (to.fractured?.mods ?? []).filter((t) => !from.fractured?.mods.includes(t) && !got.some((m) => m.text === t));
   const roomier = say.room && to.fractured?.room === say.room && !from.fractured?.room;
-  return { lands: got.map(say.mod), nearer: nearer(from, to, say), locks: locked.map((text) => say.mod({ text })), room: roomier ? say.room : undefined };
+  return { lands: got.map(say.mod), nearer: nearer(from, to, say), locks: locked.map((text) => say.mod({ text })), room: roomier ? say.room : undefined, socketed: (to.runeIn && !from.runeIn) || undefined };
 }
 /** The same in words, for a row. `either` names every resistance that would have done as well. */
 function gains(from, to, say, either) {
   if (to.isGoal) return ["it's finished"];
-  const { lands, nearer: close, locks, room } = gained(from, to, say);
-  return [...(room ? [`it makes room for a third ${room}`] : []), ...lands.map((m) => `${m} lands`), ...(close.length ? [`${either} lands`] : []), ...locks.map((m) => `${m} is fractured`)];
+  const { lands, nearer: close, locks, room, socketed } = gained(from, to, say);
+  return [...(socketed ? ["it's in the socket"] : []), ...(room ? [`it makes room for a third ${room}`] : []), ...lands.map((m) => `${m} lands`), ...(close.length ? [`${either} lands`] : []), ...locks.map((m) => `${m} is fractured`)];
 }
 /** What it took off, by name: what the craft wants (`loses`), also where a Flux made another wanted one of it, and what a Flux could have started from (`farther`). */
 function lost(from, to, say) {
@@ -113,7 +116,6 @@ export const getsNowhere = (from, leads, toGo, say) => leads.every(([to]) => (to
 
 // ---- Telling items apart. Two items that need different moves must never fit the same row, so a row says as little as it can
 // get away with: first only how much junk there is, then what is fractured, then what is blocked, then the exact counts.
-const ALIKE = 1e-6; // costs this near are the same
 const AS_GOOD = 0.01; // this much less to pay is no nearer: one resistance is always a hair easier to get than another
 const RARE = 0.02; // counts seen in under 2% of a row's uses are left out of it, and fit no row
 const TOLD_APART = 0.005; // an item that needs another move is let into a row if it comes up under once per 200 uses of it
